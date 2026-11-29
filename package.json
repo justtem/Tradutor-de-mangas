@@ -1,0 +1,20 @@
+{
+  "name": "manga-live-translator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Extensão Firefox MV3 (Android e Desktop) para tradução ao vivo de balões de mangá para PT-BR.",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "test": "node scripts/run-tests.mjs",
+    "pack": "tsc --noEmit && node scripts/build.mjs && node scripts/pack-xpi.mjs",
+    "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\""
+  },
+  "devDependencies": {
+    "@types/firefox-webext-browser": "^120.0.0",
+    "esbuild": "^0.25.1",
+    "typescript": "^5.8.2"
+  }
+}

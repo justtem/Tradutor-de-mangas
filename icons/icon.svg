@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="Manga Live Translator">
+  <rect x="6" y="6" width="84" height="84" rx="20" fill="#18181B" />
+  <path
+    d="M24 26h48a8 8 0 0 1 8 8v26a8 8 0 0 1-8 8H45l-13 11v-11h-8a8 8 0 0 1-8-8V34a8 8 0 0 1 8-8Z"
+    fill="#F7F6F2"
+  />
+  <path d="M31 41h34M31 51h22" stroke="#18181B" stroke-width="5" stroke-linecap="round" />
+  <circle cx="66" cy="54" r="9" fill="#D94E28" />
+</svg>

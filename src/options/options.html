@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Manga Live Translator — Configurações</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="header">
+        <div class="brand">
+          <img class="brand-icon" src="../icons/icon.svg" alt="" width="36" height="36" />
+          <div>
+            <h1 class="title">Manga Live Translator</h1>
+            <p class="subtitle">Tradução ao vivo de balões para PT-BR no Firefox</p>
+          </div>
+        </div>
+      </header>
+
+      <form id="settings-form" class="form" novalidate>
+        <section class="panel" aria-labelledby="section-status">
+          <h2 id="section-status" class="section-title">Estado da tradução</h2>
+          <label class="toggle-row" for="enabled-input">
+            <span class="toggle-copy">
+              <span class="field-label">Ativar tradução automática</span>
+              <span class="field-hint">
+                Detecta e traduz páginas de mangá visíveis durante a leitura.
+              </span>
+            </span>
+            <input id="enabled-input" class="switch" type="checkbox" />
+          </label>
+        </section>
+
+        <section class="panel" aria-labelledby="section-api">
+          <h2 id="section-api" class="section-title">API do Gemini (BYOK)</h2>
+
+          <div class="field">
+            <label class="field-label" for="api-key-input">Chave da API (Google AI Studio)</label>
+            <div class="input-group">
+              <input
+                id="api-key-input"
+                class="text-input"
+                type="password"
+                inputmode="text"
+                autocomplete="off"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck="false"
+                placeholder="Cole sua Gemini API Key"
+                aria-describedby="api-key-hint"
+              />
+              <button
+                id="toggle-key-btn"
+                class="btn btn-secondary btn-compact"
+                type="button"
+                aria-pressed="false"
+              >
+                Mostrar
+              </button>
+            </div>
+            <p id="api-key-hint" class="field-hint">
+              Salva apenas localmente neste navegador (<code>browser.storage.local</code>) e usada
+              somente para consultar a API do Google Gemini.
+            </p>
+            <div class="inline-actions">
+              <button id="clear-key-btn" class="btn btn-ghost" type="button">
+                Remover chave salva
+              </button>
+            </div>
+          </div>
+
+          <div class="field-grid">
+            <div class="field">
+              <label class="field-label" for="source-language-select">Idioma do mangá</label>
+              <select id="source-language-select" class="select-input">
+                <option value="auto">Automático (Inglês ou Japonês)</option>
+                <option value="ja">Japonês (JA)</option>
+                <option value="en">Inglês (EN)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="target-language-select">Traduzir para</label>
+              <select id="target-language-select" class="select-input">
+                <option value="pt-BR">Português (PT-BR)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field-grid">
+            <div class="field">
+              <label class="field-label" for="model-select">Modelo de visão</label>
+              <select id="model-select" class="select-input">
+                <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (padrão — rápido)</option>
+                <option value="gemini-3.6-flash">Gemini 3.6 Flash</option>
+                <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+                <option value="gemini-3.5-flash">Gemini 3.5 Flash (legado → 3.6)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="thinking-mode-select">Velocidade vs. Qualidade</label>
+              <select id="thinking-mode-select" class="select-input">
+                <option value="fast">Rápido (minimal — menor espera)</option>
+                <option value="balanced">Equilibrado (low — melhor contexto/JA)</option>
+              </select>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="section-sites">
+          <h2 id="section-sites" class="section-title">Sites permitidos</h2>
+          <p class="field-hint">
+            <strong>MangaDex</strong> (<code>*.mangadex.org</code> e
+            <code>*.mangadex.network</code>) já vem liberado por padrão. Para ler em outros sites,
+            você pode conceder ou revogar acesso adicional abaixo.
+          </p>
+          <div class="permission-row">
+            <span id="extra-sites-status" class="permission-badge">
+              Verificando permissão...
+            </span>
+            <button id="extra-sites-btn" class="btn btn-secondary" type="button">
+              Liberar outros sites HTTPS
+            </button>
+          </div>
+        </section>
+
+        <div class="save-bar">
+          <button id="save-btn" class="btn btn-primary" type="submit">
+            Salvar configurações
+          </button>
+          <p id="status-message" class="status-message" role="status" aria-live="polite"></p>
+        </div>
+      </form>
+
+      <footer class="privacy-note">
+        Privacidade: nenhuma telemetria é coletada. As páginas traduzidas são enviadas diretamente
+        do seu dispositivo para a API do Google Gemini usando a sua própria chave.
+      </footer>
+    </main>
+
+    <script src="options.js"></script>
+  </body>
+</html>
