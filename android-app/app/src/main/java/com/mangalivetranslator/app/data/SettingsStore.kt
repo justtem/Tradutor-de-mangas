@@ -65,6 +65,7 @@ class SettingsStore(context: Context) {
             ocrLanguageMode = OcrLanguageMode.fromId(prefs.getString("ocr_lang", OcrLanguageMode.AUTO.id)),
             batchSizePages = prefs.getInt("batch_size_pages", 10).coerceIn(1, 25),
             useGlossary = prefs.getBoolean("use_glossary", true),
+            prefetchNextChapter = prefs.getBoolean("prefetch_next_chapter", true),
             dataSaver = prefs.getBoolean("data_saver", false),
             readingMode = ReadingMode.fromId(prefs.getString("reading_mode", ReadingMode.VERTICAL_STRIP.id)),
             lockPortrait = prefs.getBoolean("lock_portrait", true),
@@ -79,6 +80,7 @@ class SettingsStore(context: Context) {
             .putString("ocr_lang", settings.ocrLanguageMode.id)
             .putInt("batch_size_pages", settings.batchSizePages.coerceIn(1, 25))
             .putBoolean("use_glossary", settings.useGlossary)
+            .putBoolean("prefetch_next_chapter", settings.prefetchNextChapter)
             .putBoolean("data_saver", settings.dataSaver)
             .putString("reading_mode", settings.readingMode.id)
             .putBoolean("lock_portrait", settings.lockPortrait)

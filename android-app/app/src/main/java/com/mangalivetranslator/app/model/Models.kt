@@ -198,6 +198,7 @@ data class AppSettings(
     val ocrLanguageMode: OcrLanguageMode = OcrLanguageMode.AUTO,
     val batchSizePages: Int = 10,
     val useGlossary: Boolean = true,
+    val prefetchNextChapter: Boolean = true,
     val dataSaver: Boolean = false,
     val readingMode: ReadingMode = ReadingMode.VERTICAL_STRIP,
     val lockPortrait: Boolean = true,

@@ -150,6 +150,8 @@ fun ReaderScreen(
 
     val configSignature = remember(settings) { settings.translationConfigSignature() }
     var showDonePill by remember(chapter.id) { mutableStateOf(false) }
+    var nextPrefetchTriggered by remember(chapter.id, nextChapter?.id) { mutableStateOf(false) }
+    var nextPrefetchState by remember(chapter.id, nextChapter?.id) { mutableStateOf("idle") }
 
     LaunchedEffect(manifest, retranslateTrigger, configSignature) {
         val loadedManifest = manifest ?: return@LaunchedEffect
@@ -181,6 +183,35 @@ fun ReaderScreen(
             showDonePill = true
             delay(4_500)
             showDonePill = false
+        }
+    }
+
+    // Pré-traduz silenciosamente o próximo capítulo ao passar de 50% do capítulo atual.
+    LaunchedEffect(
+        chapter.id,
+        nextChapter?.id,
+        currentPageIndex,
+        progressStatus.isRunning,
+        progressStatus.errorMessage,
+        settings.prefetchNextChapter,
+    ) {
+        val targetNext = nextChapter ?: return@LaunchedEffect
+        val total = manifest?.files?.size ?: return@LaunchedEffect
+        if (!settings.prefetchNextChapter || nextPrefetchTriggered) return@LaunchedEffect
+        if (progressStatus.isRunning || progressStatus.errorMessage != null) return@LaunchedEffect
+        if (!ChapterPipeline.shouldTriggerNextChapterPrefetch(currentPageIndex, total)) return@LaunchedEffect
+
+        nextPrefetchTriggered = true
+        nextPrefetchState = "running"
+        scope.launch {
+            val ok = pipeline.prefetchNextChapterSilently(
+                mangaId = manga.id,
+                mangaTitle = manga.title,
+                chapterId = targetNext.id,
+                chapterLanguage = targetNext.language,
+                settings = settings,
+            )
+            nextPrefetchState = if (ok) "ready" else "idle"
         }
     }
 
@@ -274,8 +305,13 @@ fun ReaderScreen(
                                     .padding(vertical = 32.dp, horizontal = 20.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
+                                val suffix = when (nextPrefetchState) {
+                                    "ready" -> " (pronto)"
+                                    "running" -> " (preparando...)"
+                                    else -> ""
+                                }
                                 Button(onClick = { onSelectChapter(nextChapter) }) {
-                                    Text("Próximo: ${nextChapter.displayLabel}")
+                                    Text("Próximo: ${nextChapter.displayLabel}$suffix")
                                 }
                             }
                         }

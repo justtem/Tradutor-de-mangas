@@ -210,6 +210,13 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(10.dp))
                     ToggleRow(
+                        label = "Pré-traduzir próximo capítulo",
+                        hint = "Ao passar de 50% do capítulo atual, prepara o próximo em segundo plano para abrir na hora.",
+                        checked = draft.prefetchNextChapter,
+                        onCheckedChange = { draft = draft.copy(prefetchNextChapter = it) },
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    ToggleRow(
                         label = "MangaDex Data Saver",
                         hint = "Baixa páginas mais leves e rápidas no celular.",
                         checked = draft.dataSaver,

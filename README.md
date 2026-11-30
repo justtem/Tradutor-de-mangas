@@ -50,8 +50,9 @@ Cache SQLite Persistente + Leitor AMOLED (PT / ORG instantâneo)
   - **Trava de rotação em retrato** com 1 toque (não gira a tela ao deitar de lado).
   - Modo **Rolagem contínua** ou **Página única** (toque nas bordas com uma mão + zoom por pinça).
   - Botão flutuante **`PT / ORG`** para comparar com o original instantaneamente e pílula flutuante de status/progresso em tempo real.
-- **Cache persistente (`LocalDatabase.kt`):**
+- **Cache persistente e pré-tradução (`LocalDatabase.kt`, `ChapterPipeline.kt`):**
   - Traduções, glossário e histórico ficam salvos localmente em SQLite (capítulos já traduzidos abrem com **0 requisições**).
+  - **Pré-tradução automática do próximo capítulo:** ao passar de **50%** do capítulo atual (opção configurável), o app baixa e traduz silenciosamente o próximo capítulo em segundo plano para abrir instantaneamente ao chegar no fim.
 
 ### Requisitos e Comandos do App Android
 
