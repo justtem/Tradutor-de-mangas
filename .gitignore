@@ -2,5 +2,9 @@ node_modules/
 dist/
 *.xpi
 *.zip
+*.apk
+*.aab
 .env
 .env.*
+local.properties
+.gradle/
