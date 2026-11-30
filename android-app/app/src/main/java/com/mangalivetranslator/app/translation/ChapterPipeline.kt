@@ -246,84 +246,102 @@ class ChapterPipeline(
 
             if (ocrInputs.isEmpty()) continue
 
-            val batchBubbleCount = ocrInputs.sumOf { it.bubbles.size }
-            emitStatus(
-                ChapterProgressStatus(
-                    phaseLabel = "Traduzindo lote ${batchIdx + 1}/${batches.size} (${ocrInputs.size} págs, $batchBubbleCount balões)...",
-                    translatedPages = translatedCount,
-                    totalPages = total,
-                    totalBubbles = totalBubbles,
-                    apiRequestsUsed = apiCalls,
-                    isRunning = true,
-                ),
-            )
+            // Quebra automaticamente lotes muito cheios (ex.: 90 balões) em sub-lotes rápidos (~40 balões)
+            // para evitar timeouts, estouro de TPM ou JSON truncado em mangás com muito diálogo.
+            val subBatches = splitByBubbleLimit(ocrInputs, MAX_BUBBLES_PER_BATCH)
 
-            try {
-                val glossary = if (settings.useGlossary) localDb.getGlossary(mangaId) else emptyList()
-                val batchResult = translator.translateBatch(
-                    pages = ocrInputs,
-                    mangaTitle = mangaTitle,
-                    sourceLanguage = chapterLanguage,
-                    glossary = glossary,
-                    settings = settings,
+            for (subBatch in subBatches) {
+                val subBubbleCount = subBatch.sumOf { it.bubbles.size }
+                emitStatus(
+                    ChapterProgressStatus(
+                        phaseLabel = "Traduzindo ${subBatch.size} págs ($subBubbleCount balões)...",
+                        translatedPages = translatedCount,
+                        totalPages = total,
+                        totalBubbles = totalBubbles,
+                        apiRequestsUsed = apiCalls,
+                        isRunning = true,
+                    ),
                 )
-                apiCalls += 1
-                lastProvider = batchResult.providerLabel
 
-                if (settings.useGlossary && batchResult.newGlossaryEntries.isNotEmpty()) {
-                    localDb.upsertGlossary(mangaId, batchResult.newGlossaryEntries)
-                }
-
-                val savedList = mutableListOf<PageTranslation>()
-                for (input in ocrInputs) {
-                    val translatedBubbles = input.bubbles.map { ocrBubble ->
-                        val translated = batchResult.translatedByPageAndId[input.pageIndex to ocrBubble.id]
-                            ?: ocrBubble.rawText
-                        TranslatedBubble(
-                            box = ocrBubble.box,
-                            originalText = ocrBubble.rawText,
-                            translatedText = translated,
-                            bgColorHex = ocrBubble.bgColorHex,
-                            textColorHex = ocrBubble.textColorHex,
-                        )
-                    }
-                    totalBubbles += translatedBubbles.size
-                    val pageTrans = PageTranslation(
-                        chapterId = chapterId,
-                        pageIndex = input.pageIndex,
-                        bubbles = translatedBubbles,
-                        providerUsed = batchResult.providerLabel,
+                try {
+                    val glossary = if (settings.useGlossary) localDb.getGlossary(mangaId) else emptyList()
+                    val batchResult = translator.translateBatch(
+                        pages = subBatch,
+                        mangaTitle = mangaTitle,
+                        sourceLanguage = chapterLanguage,
+                        glossary = glossary,
+                        settings = settings,
+                        onAttemptingProvider = { providerAttempt ->
+                            emitStatus(
+                                ChapterProgressStatus(
+                                    phaseLabel = "Traduzindo ${subBatch.size} págs ($subBubbleCount balões) • $providerAttempt...",
+                                    translatedPages = translatedCount,
+                                    totalPages = total,
+                                    totalBubbles = totalBubbles,
+                                    apiRequestsUsed = apiCalls,
+                                    isRunning = true,
+                                ),
+                            )
+                        },
                     )
-                    savedList.add(pageTrans)
-                    emitPage(input.pageIndex, pageTrans)
-                    translatedCount += 1
-                }
+                    apiCalls += 1
+                    lastProvider = batchResult.providerLabel
 
-                localDb.savePageTranslations(savedList)
-                emitStatus(
-                    ChapterProgressStatus(
-                        phaseLabel = "Traduzido: $translatedCount/$total págs ($apiCalls req) • ${batchResult.providerLabel}",
-                        translatedPages = translatedCount,
-                        totalPages = total,
-                        totalBubbles = totalBubbles,
-                        apiRequestsUsed = apiCalls,
-                        isRunning = translatedCount < total,
-                        providerLabel = batchResult.providerLabel,
-                    ),
-                )
-            } catch (err: Exception) {
-                emitStatus(
-                    ChapterProgressStatus(
-                        phaseLabel = "Erro na tradução",
-                        translatedPages = translatedCount,
-                        totalPages = total,
-                        totalBubbles = totalBubbles,
-                        apiRequestsUsed = apiCalls,
-                        isRunning = false,
-                        errorMessage = err.message ?: "Falha inesperada ao traduzir lote.",
-                    ),
-                )
-                return@withContext
+                    if (settings.useGlossary && batchResult.newGlossaryEntries.isNotEmpty()) {
+                        localDb.upsertGlossary(mangaId, batchResult.newGlossaryEntries)
+                    }
+
+                    val savedList = mutableListOf<PageTranslation>()
+                    for (input in subBatch) {
+                        val translatedBubbles = input.bubbles.map { ocrBubble ->
+                            val translated = batchResult.translatedByPageAndId[input.pageIndex to ocrBubble.id]
+                                ?: ocrBubble.rawText
+                            TranslatedBubble(
+                                box = ocrBubble.box,
+                                originalText = ocrBubble.rawText,
+                                translatedText = translated,
+                                bgColorHex = ocrBubble.bgColorHex,
+                                textColorHex = ocrBubble.textColorHex,
+                            )
+                        }
+                        totalBubbles += translatedBubbles.size
+                        val pageTrans = PageTranslation(
+                            chapterId = chapterId,
+                            pageIndex = input.pageIndex,
+                            bubbles = translatedBubbles,
+                            providerUsed = batchResult.providerLabel,
+                        )
+                        savedList.add(pageTrans)
+                        emitPage(input.pageIndex, pageTrans)
+                        translatedCount += 1
+                    }
+
+                    localDb.savePageTranslations(savedList)
+                    emitStatus(
+                        ChapterProgressStatus(
+                            phaseLabel = "Traduzido: $translatedCount/$total págs ($apiCalls req) • ${batchResult.providerLabel}",
+                            translatedPages = translatedCount,
+                            totalPages = total,
+                            totalBubbles = totalBubbles,
+                            apiRequestsUsed = apiCalls,
+                            isRunning = translatedCount < total,
+                            providerLabel = batchResult.providerLabel,
+                        ),
+                    )
+                } catch (err: Exception) {
+                    emitStatus(
+                        ChapterProgressStatus(
+                            phaseLabel = "Erro na tradução",
+                            translatedPages = translatedCount,
+                            totalPages = total,
+                            totalBubbles = totalBubbles,
+                            apiRequestsUsed = apiCalls,
+                            isRunning = false,
+                            errorMessage = err.message ?: "Falha inesperada ao traduzir lote.",
+                        ),
+                    )
+                    return@withContext
+                }
             }
         }
 
@@ -356,6 +374,7 @@ class ChapterPipeline(
 
     companion object {
         const val PREFETCH_READ_THRESHOLD = 0.50f
+        const val MAX_BUBBLES_PER_BATCH = 40
 
         fun shouldTriggerNextChapterPrefetch(
             currentPageIndex: Int,
@@ -364,6 +383,31 @@ class ChapterPipeline(
             if (totalPages <= 0) return false
             val progress = (currentPageIndex + 1).toFloat() / totalPages.toFloat()
             return progress >= PREFETCH_READ_THRESHOLD
+        }
+
+        fun splitByBubbleLimit(
+            inputs: List<BatchPageInput>,
+            maxBubbles: Int = MAX_BUBBLES_PER_BATCH,
+        ): List<List<BatchPageInput>> {
+            if (inputs.isEmpty()) return emptyList()
+            val groups = mutableListOf<List<BatchPageInput>>()
+            var current = mutableListOf<BatchPageInput>()
+            var currentCount = 0
+
+            for (page in inputs) {
+                val pageBubbles = page.bubbles.size
+                if (current.isNotEmpty() && currentCount + pageBubbles > maxBubbles) {
+                    groups.add(current)
+                    current = mutableListOf()
+                    currentCount = 0
+                }
+                current.add(page)
+                currentCount += pageBubbles
+            }
+            if (current.isNotEmpty()) {
+                groups.add(current)
+            }
+            return groups
         }
     }
 }

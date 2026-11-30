@@ -14,6 +14,8 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -42,9 +44,10 @@ class TranslationException(
  */
 class BatchTranslator(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(40, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(24, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(28, TimeUnit.SECONDS)
         .build(),
 ) {
     private val providerCooldownUntilMs = ConcurrentHashMap<String, Long>()
@@ -98,6 +101,7 @@ class BatchTranslator(
         sourceLanguage: String?,
         glossary: List<GlossaryEntry>,
         settings: AppSettings,
+        onAttemptingProvider: (suspend (String) -> Unit)? = null,
     ): BatchTranslationOutput = withContext(Dispatchers.IO) {
         val nonEmptyPages = pages.filter { it.bubbles.isNotEmpty() }
         if (nonEmptyPages.isEmpty()) {
@@ -125,6 +129,7 @@ class BatchTranslator(
 
         for (slot in configuredSlots) {
             val slotKey = "${slot.type.id}:${slot.effectiveModel()}"
+            onAttemptingProvider?.invoke("${slot.type.shortName} (${slot.effectiveModel()})")
             try {
                 val rawJsonText = when (slot.type) {
                     ProviderType.GEMINI -> callGeminiTextApi(slot, prompt)
@@ -139,7 +144,7 @@ class BatchTranslator(
                 return@withContext BatchTranslationOutput(
                     translatedByPageAndId = parsed.first,
                     newGlossaryEntries = parsed.second,
-                    providerLabel = "${slot.type.displayName} (${slot.effectiveModel()})",
+                    providerLabel = "${slot.type.shortName} (${slot.effectiveModel()})",
                 )
             } catch (err: TranslationException) {
                 lastError = err
@@ -151,6 +156,21 @@ class BatchTranslator(
                     }
                     providerCooldownUntilMs[slotKey] = now + cooldown
                 }
+            } catch (timeout: SocketTimeoutException) {
+                // Se um provedor demorar demais (timeout), coloca em cooldown breve e tenta o próximo!
+                providerCooldownUntilMs[slotKey] = now + RPM_COOLDOWN_MS
+                lastError = TranslationException(
+                    isRateLimit = true,
+                    isDailyQuotaExhausted = false,
+                    message = "Tempo limite excedido em ${slot.type.shortName} (${slot.effectiveModel()}).",
+                )
+            } catch (io: IOException) {
+                providerCooldownUntilMs[slotKey] = now + RPM_COOLDOWN_MS
+                lastError = TranslationException(
+                    isRateLimit = true,
+                    isDailyQuotaExhausted = false,
+                    message = "Falha de conexão com ${slot.type.shortName}: ${io.javaClass.simpleName}.",
+                )
             }
         }
 
@@ -204,6 +224,12 @@ class BatchTranslator(
         else -> listOf(primaryModel, "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash").distinct()
     }
 
+    private fun buildGeminiThinkingConfig(model: String): JSONObject? = when (model) {
+        "gemini-3.5-flash-lite", "gemini-3.6-flash" -> JSONObject().put("thinkingLevel", "minimal")
+        "gemini-3.8-flash", "gemini-3.5-flash" -> JSONObject().put("thinkingLevel", "low")
+        else -> null
+    }
+
     private fun callGeminiTextApi(slot: ProviderSlotConfig, prompt: String): String {
         val model = slot.effectiveModel()
         val encodedModel = URLEncoder.encode(model, "UTF-8")
@@ -224,6 +250,7 @@ class BatchTranslator(
                 JSONObject().apply {
                     put("temperature", 0.2)
                     put("responseMimeType", "application/json")
+                    buildGeminiThinkingConfig(model)?.let { put("thinkingConfig", it) }
                 },
             )
         }
@@ -288,11 +315,15 @@ class BatchTranslator(
             )
 
         val bodyJson = JSONObject().apply {
-            put("model", slot.effectiveModel())
+            val modelId = slot.effectiveModel()
+            put("model", modelId)
             put("temperature", 0.2)
             put("messages", messages)
             if (slot.type == ProviderType.GROQ) {
                 put("response_format", JSONObject().put("type", "json_object"))
+                if (modelId.contains("gpt-oss", ignoreCase = true)) {
+                    put("reasoning_effort", "low")
+                }
             }
         }
 
