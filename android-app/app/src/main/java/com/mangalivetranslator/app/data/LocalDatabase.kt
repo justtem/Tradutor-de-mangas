@@ -121,15 +121,18 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
 
     fun getTranslatedChapterIds(chapterIds: List<String>, targetLang: String = "pt-BR"): Set<String> {
         if (chapterIds.isEmpty()) return emptySet()
-        val placeholders = chapterIds.joinToString(",") { "?" }
-        val args = (chapterIds + targetLang).toTypedArray()
         val found = mutableSetOf<String>()
-        readableDatabase.rawQuery(
-            "SELECT DISTINCT chapter_id FROM page_translations WHERE chapter_id IN ($placeholders) AND target_lang = ?",
-            args,
-        ).use { cursor ->
-            while (cursor.moveToNext()) {
-                found.add(cursor.getString(0))
+        // Fatiado em blocos de 400 para nunca exceder SQLITE_MAX_VARIABLE_NUMBER (999) em mangás longos.
+        for (chunk in chapterIds.chunked(400)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val args = (chunk + targetLang).toTypedArray()
+            readableDatabase.rawQuery(
+                "SELECT DISTINCT chapter_id FROM page_translations WHERE chapter_id IN ($placeholders) AND target_lang = ?",
+                args,
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    found.add(cursor.getString(0))
+                }
             }
         }
         return found

@@ -69,11 +69,16 @@ fun MangaDetailScreen(
     onOpenChapter: (MangaChapter, List<MangaChapter>) -> Unit,
 ) {
     var langFilter by remember { mutableStateOf("both") }
+    var newestFirst by remember { mutableStateOf(true) }
     var chapters by remember { mutableStateOf<List<MangaChapter>>(emptyList()) }
     var cachedChapterIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var loading by remember { mutableStateOf(true) }
     var fallbackNotice by remember { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
+
+    val displayedChapters = remember(chapters, newestFirst) {
+        if (newestFirst) chapters else chapters.asReversed()
+    }
 
     LaunchedEffect(manga.id, langFilter) {
         loading = true
@@ -203,6 +208,30 @@ fun MangaDetailScreen(
                 }
             }
 
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (loading) "Carregando capítulos..." else "${chapters.size} capítulos",
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                    )
+                    FilterChip(
+                        selected = !newestFirst,
+                        onClick = { newestFirst = !newestFirst },
+                        label = {
+                            Text(
+                                text = if (newestFirst) "Mais novos ↓" else "Cap. 1 primeiro ↑",
+                                fontSize = 11.sp,
+                            )
+                        },
+                    )
+                }
+            }
+
             if (fallbackNotice != null) {
                 item {
                     Text(
@@ -237,7 +266,7 @@ fun MangaDetailScreen(
                     )
                 }
             } else {
-                items(chapters, key = { it.id }) { chapter ->
+                items(displayedChapters, key = { it.id }) { chapter ->
                     val isCached = chapter.id in cachedChapterIds
                     Row(
                         modifier = Modifier
@@ -245,6 +274,7 @@ fun MangaDetailScreen(
                             .clip(RoundedCornerShape(10.dp))
                             .background(SurfaceCard)
                             .border(1.dp, SurfaceBorder, RoundedCornerShape(10.dp))
+                            // Passa sempre `chapters` (ordem decrescente canônica) para o "Próximo capítulo" avançar corretamente.
                             .clickable { onOpenChapter(chapter, chapters) }
                             .padding(horizontal = 12.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,

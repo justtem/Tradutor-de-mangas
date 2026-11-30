@@ -74,35 +74,54 @@ class MangaDexClient(
         parseMangaList(json.optJSONArray("data") ?: JSONArray())
     }
 
+    /**
+     * Busca TODOS os capítulos hospedados no MangaDex (paginando em blocos de 500 até o final,
+     * com teto seguro de 2.500 capítulos), evitando que mangás longos parem no meio.
+     */
     suspend fun getChapters(
         mangaId: String,
         languages: List<String>,
-        limit: Int = 100,
-        offset: Int = 0,
+        maxChapters: Int = 2500,
     ): List<MangaChapter> = withContext(Dispatchers.IO) {
         require(UrlSafety.isValidUuid(mangaId)) { "ID de mangá inválido." }
 
-        val urlBuilder = "$API_BASE/manga/$mangaId/feed".toHttpUrl().newBuilder()
-            .addQueryParameter("limit", limit.coerceIn(1, 100).toString())
-            .addQueryParameter("offset", offset.coerceAtLeast(0).toString())
-            .addQueryParameter("includes[]", "scanlation_group")
-            .addQueryParameter("order[chapter]", "desc")
-            .addQueryParameter("contentRating[]", "safe")
-            .addQueryParameter("contentRating[]", "suggestive")
-            .addQueryParameter("contentRating[]", "erotica")
-            .addQueryParameter("includeEmptyPages", "0")
-            .addQueryParameter("includeExternalUrl", "0")
+        val allChapters = mutableListOf<MangaChapter>()
+        var offset = 0
+        val pageSize = 500
 
-        // Quando languages está vazio, busca todos os idiomas hospedados no MangaDex.
-        for (lang in languages) {
-            val clean = lang.trim()
-            if (clean.isNotEmpty()) {
-                urlBuilder.addQueryParameter("translatedLanguage[]", clean)
+        while (offset < maxChapters) {
+            val urlBuilder = "$API_BASE/manga/$mangaId/feed".toHttpUrl().newBuilder()
+                .addQueryParameter("limit", pageSize.toString())
+                .addQueryParameter("offset", offset.toString())
+                .addQueryParameter("includes[]", "scanlation_group")
+                .addQueryParameter("order[chapter]", "desc")
+                .addQueryParameter("contentRating[]", "safe")
+                .addQueryParameter("contentRating[]", "suggestive")
+                .addQueryParameter("contentRating[]", "erotica")
+                .addQueryParameter("includeEmptyPages", "0")
+                .addQueryParameter("includeExternalUrl", "0")
+
+            // Quando languages está vazio, busca todos os idiomas hospedados no MangaDex.
+            for (lang in languages) {
+                val clean = lang.trim()
+                if (clean.isNotEmpty()) {
+                    urlBuilder.addQueryParameter("translatedLanguage[]", clean)
+                }
+            }
+
+            val json = executeJsonGet(urlBuilder.build().toString())
+            val dataArray = json.optJSONArray("data") ?: JSONArray()
+            val total = json.optInt("total", dataArray.length())
+
+            allChapters.addAll(parseChapterList(mangaId, dataArray))
+
+            offset += dataArray.length()
+            if (dataArray.length() == 0 || offset >= total) {
+                break
             }
         }
 
-        val json = executeJsonGet(urlBuilder.build().toString())
-        parseChapterList(mangaId, json.optJSONArray("data") ?: JSONArray())
+        allChapters
     }
 
     suspend fun getChapterPages(

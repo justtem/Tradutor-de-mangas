@@ -164,5 +164,4 @@ manga-live-translator/
 ## Limitações Conhecidas
 
 - **Catálogo do MangaDex:** capítulos removidos por DMCA ou hospedados em sites externos (sem imagens nos servidores do MangaDex) não aparecem como legíveis; o app sinaliza e oferece fallback automático para outros idiomas disponíveis.
-- **Paginação de capítulos:** a tela de detalhes carrega inicialmente os 100 capítulos mais recentes de cada mangá.
 - **Fontes muito estilizadas em OCR:** textos extremamente artísticos ou sobrepostos a fundos muito ruidosos podem exigir ajuste ou retradução, embora o 2º passe em alto contraste melhore significativamente a detecção em Webtoons coloridos.
