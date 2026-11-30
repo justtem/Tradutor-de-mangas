@@ -160,8 +160,12 @@ class MainActivity : ComponentActivity() {
                                 settings = updated
                                 settingsStore.save(updated)
                             },
-                            onSelectChapter = { nextChapter ->
-                                route = current.copy(chapter = nextChapter, initialPageIndex = 0)
+                            onSelectChapter = { nextChapter, updatedList ->
+                                route = current.copy(
+                                    chapter = nextChapter,
+                                    allChapters = updatedList,
+                                    initialPageIndex = 0,
+                                )
                             },
                             onOpenSettings = {
                                 route = AppRoute.Settings(returnTo = current)

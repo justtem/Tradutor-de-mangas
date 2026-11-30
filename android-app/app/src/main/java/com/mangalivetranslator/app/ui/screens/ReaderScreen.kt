@@ -32,6 +32,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Brightness4
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ScreenLockPortrait
 import androidx.compose.material.icons.filled.ScreenRotation
@@ -105,18 +108,33 @@ fun ReaderScreen(
     localDb: LocalDatabase,
     pipeline: ChapterPipeline,
     onUpdateSettings: (AppSettings) -> Unit,
-    onSelectChapter: (MangaChapter) -> Unit,
+    onSelectChapter: (MangaChapter, List<MangaChapter>) -> Unit,
     onOpenSettings: () -> Unit,
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var manifest by remember(chapter.id) { mutableStateOf<ChapterPagesManifest?>(null) }
     var manifestError by remember(chapter.id) { mutableStateOf<String?>(null) }
+    var resolvedChapters by remember(manga.id, allChapters) { mutableStateOf(allChapters) }
     var showChrome by remember { mutableStateOf(true) }
     var showDimmerSlider by remember { mutableStateOf(false) }
     var showTranslation by remember { mutableStateOf(true) }
     var currentPageIndex by remember(chapter.id) { mutableIntStateOf(initialPageIndex.coerceAtLeast(0)) }
     var retranslateTrigger by remember(chapter.id) { mutableIntStateOf(0) }
+
+    // Se entrou pelo "Continuar lendo" (lista com apenas 1 capítulo), busca a lista completa do mangá
+    // em segundo plano para habilitar os botões de capítulo anterior/próximo e o pré-carregamento.
+    LaunchedEffect(manga.id, allChapters.size) {
+        if (resolvedChapters.size <= 1) {
+            runCatching {
+                val primary = mangaDexClient.getChapters(manga.id, listOf("en", "ja"))
+                val fetched = primary.ifEmpty { mangaDexClient.getChapters(manga.id, emptyList()) }
+                if (fetched.isNotEmpty()) {
+                    resolvedChapters = fetched
+                }
+            }
+        }
+    }
 
     val translationsMap = remember(chapter.id) { mutableStateMapOf<Int, PageTranslation>() }
     var progressStatus by remember(chapter.id) {
@@ -130,12 +148,10 @@ fun ReaderScreen(
         )
     }
 
-    // Próximo capítulo (a lista do MangaDex vem em ordem decrescente).
-    val currentChapterPos = remember(chapter.id, allChapters) {
-        allChapters.indexOfFirst { it.id == chapter.id }
-    }
-    val nextChapter = remember(currentChapterPos, allChapters) {
-        if (currentChapterPos > 0) allChapters[currentChapterPos - 1] else null
+    // Resolve capítulo anterior e próximo sobre a lista decrescente canônica,
+    // priorizando o mesmo idioma e pulando duplicatas com o mesmo número de capítulo.
+    val (previousChapter, nextChapter) = remember(chapter.id, resolvedChapters) {
+        resolveAdjacentChapters(chapter, resolvedChapters)
     }
 
     LaunchedEffect(chapter.id, settings.dataSaver) {
@@ -297,23 +313,37 @@ fun ReaderScreen(
                         )
                     }
 
-                    if (nextChapter != null) {
-                        item {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 32.dp, horizontal = 20.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                val suffix = when (nextPrefetchState) {
-                                    "ready" -> " (pronto)"
-                                    "running" -> " (preparando...)"
-                                    else -> ""
-                                }
-                                Button(onClick = { onSelectChapter(nextChapter) }) {
-                                    Text("Próximo: ${nextChapter.displayLabel}$suffix")
-                                }
+                    item(key = "${chapter.id}:footer_nav") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 28.dp, bottom = 96.dp, start = 20.dp, end = 20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            ChapterNavControls(
+                                hasPrevious = previousChapter != null,
+                                hasNext = nextChapter != null,
+                                nextReady = nextPrefetchState == "ready",
+                                onPrevious = { previousChapter?.let { onSelectChapter(it, resolvedChapters) } },
+                                onAllChapters = onBack,
+                                onNext = { nextChapter?.let { onSelectChapter(it, resolvedChapters) } },
+                            )
+                            val hintText = when {
+                                nextChapter != null && nextPrefetchState == "ready" ->
+                                    "Próximo pronto: ${nextChapter.displayLabel}"
+                                nextChapter != null && nextPrefetchState == "running" ->
+                                    "Preparando: ${nextChapter.displayLabel}..."
+                                nextChapter != null -> nextChapter.displayLabel
+                                else -> "Fim dos capítulos disponíveis"
                             }
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = hintText,
+                                color = if (nextPrefetchState == "ready") SuccessGreen else TextMuted,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
@@ -335,7 +365,7 @@ fun ReaderScreen(
                                         if (safeIdx + 1 < totalPages) {
                                             currentPageIndex = safeIdx + 1
                                         } else if (nextChapter != null) {
-                                            onSelectChapter(nextChapter)
+                                            onSelectChapter(nextChapter, resolvedChapters)
                                         }
                                     }
                                     else -> {
@@ -528,7 +558,7 @@ fun ReaderScreen(
             }
         }
 
-        // Balão flutuante de status / erro — sempre visível durante o OCR/tradução ou quando há erro.
+        // Balão flutuante de status / erro — fica logo acima da barra de capítulos quando os controles estão abertos.
         val hasError = progressStatus.errorMessage != null
         val shouldShowStatusPill = hasError || progressStatus.isRunning || showDonePill
         AnimatedVisibility(
@@ -538,7 +568,11 @@ fun ReaderScreen(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .navigationBarsPadding()
-                .padding(start = 12.dp, end = 96.dp, bottom = 16.dp),
+                .padding(
+                    start = 12.dp,
+                    end = 96.dp,
+                    bottom = if (showChrome) 76.dp else 16.dp,
+                ),
         ) {
             if (hasError) {
                 Column(
@@ -613,6 +647,26 @@ fun ReaderScreen(
             }
         }
 
+        // Barra flutuante de navegação de capítulos (‹ | ☰ | ›) acessível ao tocar no centro da tela.
+        AnimatedVisibility(
+            visible = showChrome,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .navigationBarsPadding()
+                .padding(start = 14.dp, bottom = 14.dp),
+        ) {
+            ChapterNavControls(
+                hasPrevious = previousChapter != null,
+                hasNext = nextChapter != null,
+                nextReady = nextPrefetchState == "ready",
+                onPrevious = { previousChapter?.let { onSelectChapter(it, resolvedChapters) } },
+                onAllChapters = onBack,
+                onNext = { nextChapter?.let { onSelectChapter(it, resolvedChapters) } },
+            )
+        }
+
         // Botão flutuante PT / ORG (sempre acessível com o polegar no canto inferior direito).
         Row(
             modifier = Modifier
@@ -649,6 +703,129 @@ fun ReaderScreen(
             )
         }
     }
+}
+
+/**
+ * Pílula minimalista com os 3 ícones lado a lado:
+ * [ ‹ (Cap. anterior) ] [ ☰ (Todos os capítulos) ] [ › (Próximo cap.) ]
+ */
+@Composable
+private fun ChapterNavControls(
+    hasPrevious: Boolean,
+    hasNext: Boolean,
+    nextReady: Boolean,
+    onPrevious: () -> Unit,
+    onAllChapters: () -> Unit,
+    onNext: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(SurfaceCard.copy(alpha = 0.92f))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        IconButton(
+            onClick = onPrevious,
+            enabled = hasPrevious,
+            modifier = Modifier.size(42.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.ChevronLeft,
+                contentDescription = "Capítulo anterior",
+                tint = if (hasPrevious) TextPrimary else TextMuted.copy(alpha = 0.35f),
+                modifier = Modifier.size(26.dp),
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(20.dp)
+                .background(Color.White.copy(alpha = 0.12f)),
+        )
+
+        IconButton(
+            onClick = onAllChapters,
+            modifier = Modifier.size(42.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Menu,
+                contentDescription = "Todos os capítulos",
+                tint = TextPrimary,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(20.dp)
+                .background(Color.White.copy(alpha = 0.12f)),
+        )
+
+        Box(contentAlignment = Alignment.Center) {
+            IconButton(
+                onClick = onNext,
+                enabled = hasNext,
+                modifier = Modifier.size(42.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = "Próximo capítulo",
+                    tint = if (hasNext) CoralAccent else TextMuted.copy(alpha = 0.35f),
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+            if (hasNext && nextReady) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 7.dp, end = 7.dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(SuccessGreen),
+                )
+            }
+        }
+    }
+}
+
+private fun resolveAdjacentChapters(
+    current: MangaChapter,
+    chaptersDesc: List<MangaChapter>,
+): Pair<MangaChapter?, MangaChapter?> {
+    if (chaptersDesc.isEmpty()) return null to null
+    val idx = chaptersDesc.indexOfFirst { it.id == current.id }
+    if (idx == -1) return null to null
+
+    val currentNum = current.chapter?.trim()
+
+    fun findInRange(indices: IntProgression): MangaChapter? {
+        var fallbackOtherLang: MangaChapter? = null
+        var firstDistinct: MangaChapter? = null
+        for (i in indices) {
+            val candidate = chaptersDesc[i]
+            val sameNumber = !currentNum.isNullOrEmpty() &&
+                candidate.chapter?.trim().equals(currentNum, ignoreCase = true)
+            if (sameNumber) continue
+
+            if (firstDistinct == null) firstDistinct = candidate
+            if (candidate.language.equals(current.language, ignoreCase = true)) {
+                return candidate
+            }
+            if (fallbackOtherLang == null) fallbackOtherLang = candidate
+        }
+        return fallbackOtherLang ?: firstDistinct
+    }
+
+    // Na lista decrescente (ex.: 143..1): próximo capítulo fica em índices MENORES (idx - 1 downTo 0),
+    // e capítulo anterior fica em índices MAIORES (idx + 1 .. lastIndex).
+    val next = if (idx > 0) findInRange((idx - 1) downTo 0) else null
+    val prev = if (idx < chaptersDesc.lastIndex) findInRange((idx + 1)..chaptersDesc.lastIndex) else null
+    return prev to next
 }
 
 @Composable
