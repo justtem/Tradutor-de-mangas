@@ -96,6 +96,28 @@ data class ReadingHistoryItem(
     val updatedAtMs: Long,
 )
 
+data class CacheStorageStats(
+    val imageCacheBytes: Long,
+    val imageCachedPages: Int,
+    val translationDbBytes: Long,
+    val translatedPages: Int,
+    val translatedChapters: Int,
+) {
+    val totalBytes: Long get() = imageCacheBytes + translationDbBytes
+
+    companion object {
+        fun formatBytes(bytes: Long): String {
+            val safe = bytes.coerceAtLeast(0L)
+            return when {
+                safe < 1024L -> "$safe B"
+                safe < 1024L * 1024L -> String.format("%.1f KB", safe / 1024.0)
+                safe < 1024L * 1024L * 1024L -> String.format("%.1f MB", safe / (1024.0 * 1024.0))
+                else -> String.format("%.2f GB", safe / (1024.0 * 1024.0 * 1024.0))
+            }
+        }
+    }
+}
+
 enum class ProviderType(
     val id: String,
     val displayName: String,

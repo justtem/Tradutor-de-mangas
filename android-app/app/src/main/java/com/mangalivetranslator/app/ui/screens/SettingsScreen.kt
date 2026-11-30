@@ -50,6 +50,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mangalivetranslator.app.model.AppSettings
+import com.mangalivetranslator.app.model.CacheStorageStats
 import com.mangalivetranslator.app.model.OcrLanguageMode
 import com.mangalivetranslator.app.model.ProviderSlotConfig
 import com.mangalivetranslator.app.model.ProviderType
@@ -69,15 +70,16 @@ import kotlinx.coroutines.launch
 @Composable
 fun SettingsScreen(
     initialSettings: AppSettings,
-    cachedPagesCount: Int,
+    initialStorageStats: CacheStorageStats,
     batchTranslator: BatchTranslator,
     onSave: (AppSettings) -> Unit,
-    onClearCache: () -> Unit,
+    onClearImagesOnly: () -> CacheStorageStats,
+    onClearAllCache: () -> CacheStorageStats,
     onBack: () -> Unit,
 ) {
     var draft by remember(initialSettings) { mutableStateOf(initialSettings) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
-    var currentCacheCount by remember(cachedPagesCount) { mutableIntStateOf(cachedPagesCount) }
+    var storageStats by remember(initialStorageStats) { mutableStateOf(initialStorageStats) }
 
     val activeChainLabel = draft.configuredActiveSlotsInOrder()
         .joinToString(" → ") { it.type.shortName }
@@ -227,21 +229,53 @@ fun SettingsScreen(
 
             item {
                 SettingsPanel(title = "Cache Local e Privacidade") {
-                    Text(
-                        text = "Páginas traduzidas em cache: $currentCacheCount",
-                        color = TextPrimary,
-                        fontSize = 13.sp,
+                    StorageMetricRow(
+                        label = "Imagens em cache (WebP otimizado)",
+                        value = "${CacheStorageStats.formatBytes(storageStats.imageCacheBytes)} (${storageStats.imageCachedPages} págs)",
                     )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = {
-                            onClearCache()
-                            currentCacheCount = 0
-                            statusMessage = "Cache local limpo."
-                        },
+                    Spacer(Modifier.height(4.dp))
+                    StorageMetricRow(
+                        label = "Traduções e glossário (SQLite)",
+                        value = "${CacheStorageStats.formatBytes(storageStats.translationDbBytes)} (${storageStats.translatedPages} págs / ${storageStats.translatedChapters} caps)",
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    StorageMetricRow(
+                        label = "Total ocupado pelo cache",
+                        value = CacheStorageStats.formatBytes(storageStats.totalBytes),
+                        highlight = true,
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Limpar apenas as imagens libera quase todo o espaço mantendo suas traduções salvas (ao reler, baixa a página sem gastar API de IA).",
+                        color = TextMuted,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text("Limpar cache de traduções e imagens")
+                        OutlinedButton(
+                            onClick = {
+                                storageStats = onClearImagesOnly()
+                                statusMessage = "Imagens em cache apagadas (traduções mantidas)."
+                            },
+                        ) {
+                            Text("Limpar apenas imagens")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                storageStats = onClearAllCache()
+                                statusMessage = "Cache completo (imagens + traduções) limpo."
+                            },
+                        ) {
+                            Text("Limpar tudo", color = ErrorRed)
+                        }
                     }
+
                     Spacer(Modifier.height(10.dp))
                     Text(
                         text = "Privacidade: cada API Key é criptografada separadamente via Android Keystore (AES-256-GCM) e enviada somente ao respectivo provedor. Zero anúncios e zero telemetria.",
@@ -411,6 +445,34 @@ private fun IndividualProviderCard(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun StorageMetricRow(
+    label: String,
+    value: String,
+    highlight: Boolean = false,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = if (highlight) TextPrimary else TextMuted,
+            fontSize = 12.sp,
+            fontWeight = if (highlight) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = value,
+            color = if (highlight) CoralAccent else TextPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
     }
 }
 

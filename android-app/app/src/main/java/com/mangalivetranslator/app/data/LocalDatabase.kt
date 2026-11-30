@@ -19,6 +19,7 @@ import org.json.JSONObject
  * - Histórico de leitura ("Continuar lendo")
  */
 class LocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+    private val appContext = context.applicationContext
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -176,12 +177,30 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
 
     fun clearAllTranslations() {
         writableDatabase.delete("page_translations", null, null)
+        runCatching { writableDatabase.execSQL("VACUUM") }
     }
 
     fun countCachedPages(): Int {
         readableDatabase.rawQuery("SELECT COUNT(*) FROM page_translations", null).use { cursor ->
             return if (cursor.moveToFirst()) cursor.getInt(0) else 0
         }
+    }
+
+    fun countCachedChapters(): Int {
+        readableDatabase.rawQuery("SELECT COUNT(DISTINCT chapter_id) FROM page_translations", null).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.getInt(0) else 0
+        }
+    }
+
+    fun getDatabaseSizeBytes(): Long {
+        val mainDb = appContext.getDatabasePath(DB_NAME)
+        val walFile = java.io.File("${mainDb.path}-wal")
+        val shmFile = java.io.File("${mainDb.path}-shm")
+        var total = 0L
+        if (mainDb.exists()) total += mainDb.length()
+        if (walFile.exists()) total += walFile.length()
+        if (shmFile.exists()) total += shmFile.length()
+        return total
     }
 
     fun getGlossary(mangaId: String, limit: Int = 40): List<GlossaryEntry> {

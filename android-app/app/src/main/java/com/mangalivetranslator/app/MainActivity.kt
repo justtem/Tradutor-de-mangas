@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import com.mangalivetranslator.app.data.LocalDatabase
 import com.mangalivetranslator.app.data.MangaDexClient
 import com.mangalivetranslator.app.data.SettingsStore
+import com.mangalivetranslator.app.model.CacheStorageStats
 import com.mangalivetranslator.app.model.MangaChapter
 import com.mangalivetranslator.app.model.MangaSummary
 import com.mangalivetranslator.app.ocr.LocalMangaOcr
@@ -50,7 +51,10 @@ class MainActivity : ComponentActivity() {
 
         localDb = LocalDatabase(applicationContext)
         settingsStore = SettingsStore(applicationContext)
-        mangaDexClient = MangaDexClient(File(cacheDir, "mangadex_pages"))
+        mangaDexClient = MangaDexClient(
+            pageCacheDir = File(cacheDir, "mangadex_pages"),
+            extraImageCacheDir = File(cacheDir, "image_cache"),
+        )
         localOcr = LocalMangaOcr()
         batchTranslator = BatchTranslator()
         pipeline = ChapterPipeline(mangaDexClient, localDb, localOcr, batchTranslator)
@@ -179,16 +183,21 @@ class MainActivity : ComponentActivity() {
                     is AppRoute.Settings -> {
                         SettingsScreen(
                             initialSettings = settings,
-                            cachedPagesCount = localDb.countCachedPages(),
+                            initialStorageStats = readCacheStorageStats(),
                             batchTranslator = batchTranslator,
                             onSave = { updated ->
                                 settings = updated
                                 settingsStore.save(updated)
                                 batchTranslator.resetCooldowns()
                             },
-                            onClearCache = {
+                            onClearImagesOnly = {
+                                mangaDexClient.clearDiskImageCache()
+                                readCacheStorageStats()
+                            },
+                            onClearAllCache = {
                                 localDb.clearAllTranslations()
                                 mangaDexClient.clearDiskImageCache()
+                                readCacheStorageStats()
                             },
                             onBack = { route = current.returnTo },
                         )
@@ -196,6 +205,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun readCacheStorageStats(): CacheStorageStats {
+        val imgStats = mangaDexClient.getDiskImageCacheStats()
+        return CacheStorageStats(
+            imageCacheBytes = imgStats.totalBytes,
+            imageCachedPages = imgStats.pageCount,
+            translationDbBytes = localDb.getDatabaseSizeBytes(),
+            translatedPages = localDb.countCachedPages(),
+            translatedChapters = localDb.countCachedChapters(),
+        )
     }
 
     override fun onDestroy() {

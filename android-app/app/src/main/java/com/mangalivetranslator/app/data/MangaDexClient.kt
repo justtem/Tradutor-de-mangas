@@ -10,7 +10,11 @@ import com.mangalivetranslator.app.model.ChapterPagesManifest
 import com.mangalivetranslator.app.model.MangaChapter
 import com.mangalivetranslator.app.model.MangaSummary
 import com.mangalivetranslator.app.security.UrlSafety
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -18,8 +22,11 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 data class PageImageSlice(
     val bitmap: Bitmap,
@@ -28,18 +35,37 @@ data class PageImageSlice(
     val fullHeightPx: Int,
 )
 
+data class DiskImageCacheStats(
+    val totalBytes: Long,
+    val pageCount: Int,
+)
+
+data class OptimizedSliceMeta(
+    val fullWidthPx: Int,
+    val fullHeightPx: Int,
+    val offsetsPx: List<Int>,
+)
+
 /**
  * Cliente oficial da API REST do MangaDex (https://api.mangadex.org).
- * Usa exclusivamente HTTPS, limites de payload e cache local em disco para páginas.
+ * Usa exclusivamente HTTPS, limites de payload e cache local em disco com otimização
+ * assíncrona em fatias WebP (zero pico de RAM em Webtoons e zero atraso na leitura).
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class MangaDexClient(
     private val pageCacheDir: File,
+    private val extraImageCacheDir: File? = null,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .build(),
 ) {
+    private val optimizationScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO.limitedParallelism(1),
+    )
+    private val inFlightOptimizations = ConcurrentHashMap.newKeySet<String>()
+    private val cacheGeneration = AtomicLong(0L)
 
     suspend fun searchManga(
         query: String,
@@ -159,29 +185,35 @@ class MangaDexClient(
 
     /**
      * Baixa (com cache em disco) e decodifica a página preservando 100% da nitidez na largura.
-     * Em tiras longas de Webtoon/Manhwa (altura > 2400px), fatia verticalmente via BitmapRegionDecoder
-     * para evitar perda de resolução, estouro de textura OpenGL e falhas no MLKit OCR.
+     * - Se já houver fatias WebP otimizadas em disco (<hash>.meta), carrega direto (mais rápido).
+     * - Caso contrário, exibe imediatamente e agenda compressão assíncrona em WebP em baixa prioridade.
      */
     suspend fun loadPageSlices(
         imageUrl: String,
         maxWidthPx: Int = 1440,
         maxSliceHeightPx: Int = 2200,
     ): List<PageImageSlice> = withContext(Dispatchers.IO) {
-        val cachedFile = ensurePageFileCached(imageUrl)
-        decodeFileIntoCrispSlices(cachedFile, maxWidthPx, maxSliceHeightPx)
-            .ifEmpty { throw IllegalStateException("Não foi possível decodificar a imagem da página.") }
-    }
-
-    private fun ensurePageFileCached(imageUrl: String): File {
         if (!UrlSafety.isSafeHttpsUrl(imageUrl)) {
             throw IllegalArgumentException("URL de página bloqueada por segurança.")
         }
 
+        val hash = sha256Hex(imageUrl)
+        tryLoadOptimizedWebpSlices(hash)?.let { return@withContext it }
+
+        val cachedFile = ensurePageFileCached(imageUrl, hash)
+        val decoded = decodeFileIntoCrispSlices(cachedFile, maxWidthPx, maxSliceHeightPx)
+            .ifEmpty { throw IllegalStateException("Não foi possível decodificar a imagem da página.") }
+
+        enqueueAsyncWebpOptimization(hash, cachedFile, maxWidthPx, maxSliceHeightPx)
+        decoded
+    }
+
+    private fun ensurePageFileCached(imageUrl: String, hash: String): File {
         if (!pageCacheDir.exists()) {
             pageCacheDir.mkdirs()
         }
 
-        val cachedFile = File(pageCacheDir, "${sha256Hex(imageUrl)}.img")
+        val cachedFile = File(pageCacheDir, "$hash.img")
         if (!cachedFile.exists() || cachedFile.length() == 0L) {
             val request = Request.Builder()
                 .url(imageUrl)
@@ -213,9 +245,289 @@ class MangaDexClient(
         return cachedFile
     }
 
+    fun getDiskImageCacheStats(): DiskImageCacheStats {
+        var totalBytes = 0L
+        val uniquePageHashes = mutableSetOf<String>()
+
+        if (pageCacheDir.exists()) {
+            pageCacheDir.listFiles()?.forEach { file ->
+                if (!file.isFile) return@forEach
+                totalBytes += file.length()
+                val name = file.name
+                when {
+                    name.endsWith(".img") -> uniquePageHashes.add(name.removeSuffix(".img"))
+                    name.endsWith(".meta") -> uniquePageHashes.add(name.removeSuffix(".meta"))
+                }
+            }
+        }
+
+        if (extraImageCacheDir != null && extraImageCacheDir.exists()) {
+            totalBytes += computeDirectoryBytes(extraImageCacheDir)
+        }
+
+        return DiskImageCacheStats(
+            totalBytes = totalBytes,
+            pageCount = uniquePageHashes.size,
+        )
+    }
+
     fun clearDiskImageCache() {
+        cacheGeneration.incrementAndGet()
+        inFlightOptimizations.clear()
         if (pageCacheDir.exists()) {
             pageCacheDir.listFiles()?.forEach { it.delete() }
+        }
+        if (extraImageCacheDir != null && extraImageCacheDir.exists()) {
+            extraImageCacheDir.listFiles()?.forEach { it.deleteRecursively() }
+        }
+    }
+
+    private fun computeDirectoryBytes(dir: File): Long {
+        var sum = 0L
+        dir.listFiles()?.forEach { f ->
+            sum += if (f.isDirectory) computeDirectoryBytes(f) else f.length()
+        }
+        return sum
+    }
+
+    private fun tryLoadOptimizedWebpSlices(hash: String): List<PageImageSlice>? {
+        val metaFile = File(pageCacheDir, "$hash.meta")
+        if (!metaFile.exists()) return null
+
+        val meta = runCatching { parseSliceMetaJson(metaFile.readText()) }.getOrNull() ?: return null
+        if (meta.offsetsPx.isEmpty()) return null
+
+        val loaded = mutableListOf<PageImageSlice>()
+        for (i in meta.offsetsPx.indices) {
+            val sliceFile = File(pageCacheDir, "${hash}_s$i.webp")
+            if (!sliceFile.exists() || sliceFile.length() == 0L) {
+                loaded.forEach { it.bitmap.recycle() }
+                return null
+            }
+            val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+            val bmp = BitmapFactory.decodeFile(sliceFile.absolutePath, opts)
+            if (bmp == null) {
+                loaded.forEach { it.bitmap.recycle() }
+                return null
+            }
+            loaded.add(
+                PageImageSlice(
+                    bitmap = bmp,
+                    yOffsetPx = meta.offsetsPx[i],
+                    fullWidthPx = meta.fullWidthPx,
+                    fullHeightPx = meta.fullHeightPx,
+                ),
+            )
+        }
+        return loaded
+    }
+
+    private fun enqueueAsyncWebpOptimization(
+        hash: String,
+        rawFile: File,
+        maxWidthPx: Int,
+        maxSliceHeightPx: Int,
+    ) {
+        val metaFile = File(pageCacheDir, "$hash.meta")
+        if (metaFile.exists() || !rawFile.exists()) return
+        if (!inFlightOptimizations.add(hash)) return
+
+        val genAtStart = cacheGeneration.get()
+        optimizationScope.launch {
+            try {
+                optimizeSinglePageToWebpSlices(hash, rawFile, maxWidthPx, maxSliceHeightPx, genAtStart)
+            } catch (_: Exception) {
+                // Otimização em segundo plano nunca deve quebrar a leitura.
+            } finally {
+                inFlightOptimizations.remove(hash)
+            }
+        }
+    }
+
+    /**
+     * Comprime 1 fatia por vez em WebP qualidade 84 (evita pico de RAM em Webtoons de 14.000+ px
+     * e nunca excede o limite de 16.383 px do WebP). Só substitui arquivos únicos se reduzir >= 15%.
+     */
+    private fun optimizeSinglePageToWebpSlices(
+        hash: String,
+        rawFile: File,
+        maxWidthPx: Int,
+        maxSliceHeightPx: Int,
+        expectedGeneration: Long,
+    ) {
+        if (cacheGeneration.get() != expectedGeneration || !rawFile.exists()) return
+        val originalBytes = rawFile.length()
+        if (originalBytes <= 0L) return
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(rawFile.absolutePath, bounds)
+        val rawW = bounds.outWidth
+        val rawH = bounds.outHeight
+        if (rawW <= 0 || rawH <= 0) return
+
+        var sampleSize = 1
+        while (rawW / (sampleSize * 2) >= maxWidthPx) {
+            sampleSize *= 2
+        }
+
+        val effectiveH = (rawH / sampleSize).coerceAtLeast(1)
+        val isLongWebtoon = effectiveH > maxSliceHeightPx + 400
+
+        // Página normal já pequena (<= 180 KB): não desperdiça CPU re-comprimindo.
+        if (!isLongWebtoon && originalBytes <= MIN_BYTES_TO_RECOMPRESS) {
+            return
+        }
+
+        val tempSliceFiles = mutableListOf<File>()
+        val offsets = mutableListOf<Int>()
+        var refWidth = (rawW / sampleSize).coerceAtLeast(1)
+        var accHeight = 0
+        var totalCompressedBytes = 0L
+
+        fun cleanupTemps() {
+            tempSliceFiles.forEach { it.delete() }
+        }
+
+        if (!isLongWebtoon) {
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val bmp = BitmapFactory.decodeFile(rawFile.absolutePath, opts) ?: return
+            try {
+                refWidth = bmp.width
+                accHeight = bmp.height
+                offsets.add(0)
+                val tmp = File(pageCacheDir, "${hash}_s0.webp.tmp")
+                if (!writeBitmapAsWebp(bmp, tmp, WEBP_QUALITY)) {
+                    tmp.delete()
+                    return
+                }
+                tempSliceFiles.add(tmp)
+                totalCompressedBytes = tmp.length()
+            } finally {
+                bmp.recycle()
+            }
+
+            // Só substitui página única se realmente economizar >= 15% em disco.
+            if (totalCompressedBytes == 0L || totalCompressedBytes > (originalBytes * 0.85).toLong()) {
+                cleanupTemps()
+                return
+            }
+        } else {
+            val rawSliceH = maxSliceHeightPx * sampleSize
+            val decoder = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    BitmapRegionDecoder.newInstance(rawFile.absolutePath)
+                } else {
+                    @Suppress("DEPRECATION")
+                    BitmapRegionDecoder.newInstance(rawFile.absolutePath, false)
+                }
+            } catch (_: Exception) {
+                null
+            } ?: return
+
+            try {
+                var rawY = 0
+                var sliceIdx = 0
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                while (rawY < rawH) {
+                    if (cacheGeneration.get() != expectedGeneration) {
+                        cleanupTemps()
+                        return
+                    }
+                    val targetBottom = (rawY + rawSliceH).coerceAtMost(rawH)
+                    val bottom = if (targetBottom < rawH) {
+                        findCleanCutRow(decoder, rawW, rawY, targetBottom, sampleSize)
+                    } else {
+                        rawH
+                    }
+                    val bmp = decoder.decodeRegion(Rect(0, rawY, rawW, bottom), opts)
+                    if (bmp != null) {
+                        try {
+                            if (sliceIdx == 0) refWidth = bmp.width
+                            offsets.add(accHeight)
+                            val tmp = File(pageCacheDir, "${hash}_s$sliceIdx.webp.tmp")
+                            if (!writeBitmapAsWebp(bmp, tmp, WEBP_QUALITY)) {
+                                tmp.delete()
+                                cleanupTemps()
+                                return
+                            }
+                            tempSliceFiles.add(tmp)
+                            totalCompressedBytes += tmp.length()
+                            accHeight += bmp.height
+                            sliceIdx += 1
+                        } finally {
+                            bmp.recycle()
+                        }
+                    }
+                    rawY = bottom
+                }
+            } finally {
+                decoder.recycle()
+            }
+        }
+
+        if (tempSliceFiles.isEmpty() || accHeight <= 0 || cacheGeneration.get() != expectedGeneration) {
+            cleanupTemps()
+            return
+        }
+
+        // Troca atômica: promove os .webp.tmp -> .webp, grava .meta e remove o .img original.
+        val promoted = mutableListOf<File>()
+        for (i in tempSliceFiles.indices) {
+            val tmp = tempSliceFiles[i]
+            val finalSlice = File(pageCacheDir, "${hash}_s$i.webp")
+            if (finalSlice.exists()) finalSlice.delete()
+            if (!tmp.renameTo(finalSlice)) {
+                cleanupTemps()
+                promoted.forEach { it.delete() }
+                return
+            }
+            promoted.add(finalSlice)
+        }
+
+        val meta = OptimizedSliceMeta(
+            fullWidthPx = refWidth,
+            fullHeightPx = accHeight,
+            offsetsPx = offsets,
+        )
+        val metaTmp = File(pageCacheDir, "$hash.meta.tmp")
+        val metaFinal = File(pageCacheDir, "$hash.meta")
+        metaTmp.writeText(encodeSliceMetaJson(meta))
+        if (metaFinal.exists()) metaFinal.delete()
+        if (!metaTmp.renameTo(metaFinal)) {
+            metaTmp.delete()
+            promoted.forEach { it.delete() }
+            return
+        }
+
+        // Se o cache foi limpo bem durante o rename, limpa os arquivos recém-promovidos.
+        if (cacheGeneration.get() != expectedGeneration) {
+            metaFinal.delete()
+            promoted.forEach { it.delete() }
+            return
+        }
+
+        rawFile.delete()
+    }
+
+    private fun writeBitmapAsWebp(bitmap: Bitmap, target: File, quality: Int): Boolean {
+        return try {
+            val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSY
+            } else {
+                @Suppress("DEPRECATION")
+                Bitmap.CompressFormat.WEBP
+            }
+            FileOutputStream(target).use { out ->
+                bitmap.compress(format, quality, out)
+            } && target.length() > 0L
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -540,5 +852,35 @@ class MangaDexClient(
         private const val UPLOADS_BASE = "https://uploads.mangadex.org"
         private const val USER_AGENT = "MangaLiveReader/0.1.0 (Android; Personal Reader)"
         private const val MAX_IMAGE_BYTES = 15 * 1024 * 1024
+        private const val MIN_BYTES_TO_RECOMPRESS = 180L * 1024L
+        private const val WEBP_QUALITY = 84
+
+        fun encodeSliceMetaJson(meta: OptimizedSliceMeta): String {
+            val offsetsArr = JSONArray()
+            meta.offsetsPx.forEach { offsetsArr.put(it) }
+            return JSONObject()
+                .put("w", meta.fullWidthPx)
+                .put("h", meta.fullHeightPx)
+                .put("offsets", offsetsArr)
+                .toString()
+        }
+
+        fun parseSliceMetaJson(raw: String): OptimizedSliceMeta? {
+            return try {
+                val obj = JSONObject(raw)
+                val w = obj.optInt("w", 0)
+                val h = obj.optInt("h", 0)
+                val arr = obj.optJSONArray("offsets") ?: return null
+                if (w <= 0 || h <= 0 || arr.length() == 0) return null
+                val offsets = buildList {
+                    for (i in 0 until arr.length()) {
+                        add(arr.optInt(i, 0))
+                    }
+                }
+                OptimizedSliceMeta(w, h, offsets)
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 }
