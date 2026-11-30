@@ -29,8 +29,9 @@ Cache SQLite Persistente + Leitor AMOLED (PT / ORG instantâneo)
 
 ### Principais Funcionalidades do App Android
 
-- **Leitor nativo conectado à API oficial do MangaDex (`MangaDexClient.kt`):**
+- **Leitor nativo conectado à API oficial do MangaDex (`MangaDexClient.kt`, `MangaDetailScreen.kt`):**
   - Busca em tempo real, listagem de mangás **Ativos agora** e **Populares**, histórico **Continuar lendo** e filtro por idioma (`EN + JA`, `EN`, `JA` e `Todos` com fallback automático caso capítulos em inglês tenham sido removidos ou movidos para links externos).
+  - **Paginação completa de capítulos (até 2.500 capítulos em blocos de 500)** com botão de alternância de ordem (**Mais novos ↓** ↔ **Cap. 1 primeiro ↑**), ideal para mangás longos.
   - Capítulos que já existem em `pt-br` abrem diretamente com **0 requisições de API**.
   - **Fatiamento inteligente de Webtoons/Manhwas (`BitmapRegionDecoder`):** preserva 100% da nitidez na largura (até `1440px`) e procura linhas horizontais uniformes entre quadros para nunca cortar um balão ao meio.
 - **OCR 100% Local e Offline (`LocalMangaOcr.kt`):**
@@ -38,9 +39,10 @@ Cache SQLite Persistente + Leitor AMOLED (PT / ORG instantâneo)
   - **2º passe em alto contraste (escala de cinza reforçada):** recupera textos coloridos claros comuns em manhwas/webtoons (ex.: azul pastel sobre fundo branco).
   - Agrupamento espacial de linhas pertencentes ao mesmo balão e amostragem automática da cor real do fundo.
 - **Tradução em Lote + Multi-Provedor + Mini-Glossário (`BatchTranslator.kt`, `ChapterPipeline.kt`):**
-  - Envia lotes de **5, 10 ou 20 páginas em uma única chamada só de texto** (reduzindo o gasto de RPD em até ~10×–20× e melhorando a coerência do diálogo).
+  - Envia lotes de **5, 10 ou 20 páginas em uma única chamada só de texto** com **teto inteligente de até 40 balões por sub-lote** (evita timeouts/estouro de TPM em capítulos muito falados e reduz o gasto de RPD em até ~10×–20×).
+  - **Modo rápido:** envia `thinkingLevel: minimal/low` no Gemini e `reasoning_effort: low` no Groq `gpt-oss` para respostas em poucos segundos.
   - **Chaves independentes e fallback automático:** configure **Google Gemini** (`gemini-3.5-flash-lite`, `gemini-3.6-flash`, `gemini-3.8-flash`, `gemini-3.5-flash`, `gemini-2.5-flash-lite`), **Groq** (`openai/gpt-oss-120b`, `qwen/qwen3.8-27b`, `openai/gpt-oss-20b`), **OpenRouter** (`openrouter/free` ou modelos `:free`) ou qualquer **endpoint OpenAI-compatible HTTPS**.
-  - *Circuit breaker* inteligente (diferencia limite por minuto de cota diária esgotada) e botão **"Testar"** individual para validar cada chave nas configurações.
+  - *Circuit breaker* inteligente (diferencia limite por minuto, cota diária esgotada e timeout/falha de rede), provedor visível ao vivo durante a tradução e botão **"Testar"** individual para validar cada chave nas configurações.
   - **Mini-glossário automático por mangá** salvo em SQLite para manter nomes de personagens e termos consistentes entre capítulos.
 - **Limpeza pixel-a-pixel e tipografia legível (`BubbleInpainter.kt`):**
   - *Flood-fill* interno e externo preservando 100% dos contornos dos balões, separação Voronoi para balões unidos e cálculo do **Maior Retângulo Inscrito**.
@@ -49,6 +51,7 @@ Cache SQLite Persistente + Leitor AMOLED (PT / ORG instantâneo)
   - Tema **AMOLED preto puro (`#000000`)** com controle extra de escurecimento noturno.
   - **Trava de rotação em retrato** com 1 toque (não gira a tela ao deitar de lado).
   - Modo **Rolagem contínua** ou **Página única** (toque nas bordas com uma mão + zoom por pinça).
+  - **Controles minimalistas de navegação (`‹` | `☰` | `›`)** no final do capítulo e na barra flutuante ao tocar na tela — volta para o capítulo anterior, abre a lista de todos os capítulos ou avança para o próximo (com indicador verde quando já estiver pré-traduzido), funcionando inclusive ao abrir pelo *"Continuar lendo"*.
   - Botão flutuante **`PT / ORG`** para comparar com o original instantaneamente e pílula flutuante de status/progresso em tempo real.
 - **Cache persistente, compressão WebP e pré-tradução (`LocalDatabase.kt`, `MangaDexClient.kt`, `ChapterPipeline.kt`):**
   - Traduções, glossário e histórico ficam salvos localmente em SQLite (capítulos já traduzidos abrem com **0 requisições**).
@@ -136,7 +139,7 @@ manga-live-translator/
 │           │       ├── translation/        # BatchTranslator (multi-provedor) + ChapterPipeline
 │           │       ├── inpaint/            # BubbleInpainter (flood-fill, Voronoi, auto-fit)
 │           │       └── ui/                 # Theme + Library, MangaDetail, Reader, Settings screens
-│           └── test/                       # Testes unitários JVM (segurança, tradução, inpainting)
+│           └── test/                       # Testes unitários JVM (segurança, tradução, inpainting, pipeline e cache)
 ├── src/                                    # Extensão Firefox MV3 (TypeScript)
 │   ├── background/                         # Fila com prioridade, cache LRU, cliente Gemini REST
 │   ├── content/                            # Observer SPA, bubbleInpainter.ts, overlayRenderer.ts
