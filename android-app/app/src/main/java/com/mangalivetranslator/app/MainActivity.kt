@@ -1,18 +1,36 @@
 package com.mangalivetranslator.app
 
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.mangalivetranslator.app.data.LocalDatabase
 import com.mangalivetranslator.app.data.MangaDexClient
 import com.mangalivetranslator.app.data.SettingsStore
+import com.mangalivetranslator.app.hq.archive.HqArchiveCacheManager
+import com.mangalivetranslator.app.hq.data.HqLibraryRepository
+import com.mangalivetranslator.app.hq.data.HqLocalDatabase
+import com.mangalivetranslator.app.hq.data.HqSettingsStore
+import com.mangalivetranslator.app.hq.model.HqComicIssue
+import com.mangalivetranslator.app.hq.model.HqSeriesSummary
+import com.mangalivetranslator.app.hq.ui.screens.HqLibraryScreen
+import com.mangalivetranslator.app.hq.ui.screens.HqReaderScreen
+import com.mangalivetranslator.app.hq.ui.screens.HqSeriesDetailScreen
+import com.mangalivetranslator.app.hq.ui.screens.HqSettingsScreen
 import com.mangalivetranslator.app.model.CacheStorageStats
 import com.mangalivetranslator.app.model.MangaChapter
 import com.mangalivetranslator.app.model.MangaSummary
@@ -23,10 +41,13 @@ import com.mangalivetranslator.app.ui.screens.LibrarySearchScreen
 import com.mangalivetranslator.app.ui.screens.MangaDetailScreen
 import com.mangalivetranslator.app.ui.screens.ReaderScreen
 import com.mangalivetranslator.app.ui.screens.SettingsScreen
+import com.mangalivetranslator.app.ui.theme.AppSpace
 import com.mangalivetranslator.app.ui.theme.MangaLiveTheme
+import kotlinx.coroutines.launch
 import java.io.File
 
 private sealed interface AppRoute {
+    // --- Universo Manga Live ---
     data object Library : AppRoute
     data class MangaDetail(val manga: MangaSummary) : AppRoute
     data class Reader(
@@ -36,6 +57,30 @@ private sealed interface AppRoute {
         val initialPageIndex: Int = 0,
     ) : AppRoute
     data class Settings(val returnTo: AppRoute) : AppRoute
+
+    // --- Universo HQ Reader ---
+    data object HqLibrary : AppRoute
+    data class HqSeriesDetail(val seriesId: String) : AppRoute
+    data class HqReader(
+        val seriesId: String,
+        val comicId: String,
+        val returnToLibrary: Boolean = false,
+    ) : AppRoute
+    data class HqSettings(val returnTo: AppRoute) : AppRoute
+}
+
+private fun AppRoute.space(): AppSpace = when (this) {
+    is AppRoute.Library,
+    is AppRoute.MangaDetail,
+    is AppRoute.Reader,
+    is AppRoute.Settings,
+    -> AppSpace.MANGA
+
+    is AppRoute.HqLibrary,
+    is AppRoute.HqSeriesDetail,
+    is AppRoute.HqReader,
+    is AppRoute.HqSettings,
+    -> AppSpace.HQ
 }
 
 class MainActivity : ComponentActivity() {
@@ -45,6 +90,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var localOcr: LocalMangaOcr
     private lateinit var batchTranslator: BatchTranslator
     private lateinit var pipeline: ChapterPipeline
+
+    private lateinit var hqDb: HqLocalDatabase
+    private lateinit var hqSettingsStore: HqSettingsStore
+    private lateinit var hqRepo: HqLibraryRepository
+    private lateinit var hqCache: HqArchiveCacheManager
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,37 +109,136 @@ class MainActivity : ComponentActivity() {
         batchTranslator = BatchTranslator()
         pipeline = ChapterPipeline(mangaDexClient, localDb, localOcr, batchTranslator)
 
+        hqDb = HqLocalDatabase(applicationContext)
+        hqSettingsStore = HqSettingsStore(applicationContext)
+        hqRepo = HqLibraryRepository(applicationContext, hqDb, hqSettingsStore)
+        hqCache = HqArchiveCacheManager(applicationContext, hqDb)
+
+        val initialSpace = hqSettingsStore.loadAppSpace()
+
         setContent {
-            MangaLiveTheme {
-                var settings by remember { mutableStateOf(settingsStore.load()) }
-                var route by remember { mutableStateOf<AppRoute>(AppRoute.Library) }
-                var history by remember { mutableStateOf(localDb.getRecentHistory()) }
+            val scope = rememberCoroutineScope()
+            var settings by remember { mutableStateOf(settingsStore.load()) }
+            var hqSettings by remember { mutableStateOf(hqSettingsStore.load()) }
+            var route by remember {
+                mutableStateOf<AppRoute>(
+                    if (initialSpace == AppSpace.HQ) AppRoute.HqLibrary else AppRoute.Library,
+                )
+            }
 
-                // Aplica trava de rotação em retrato no leitor quando ativada (ideal para ler deitado).
-                LaunchedEffect(route, settings.lockPortrait) {
-                    requestedOrientation = if (route is AppRoute.Reader && settings.lockPortrait) {
+            var history by remember { mutableStateOf(localDb.getRecentHistory()) }
+            var hqSeries by remember { mutableStateOf(hqRepo.listSeries()) }
+            var hqHistory by remember { mutableStateOf(hqRepo.listHistory()) }
+            var hqScanning by remember { mutableStateOf(false) }
+            var hqStatusMsg by remember { mutableStateOf<String?>(null) }
+
+            fun refreshHqStateFromDb() {
+                hqSeries = hqRepo.listSeries()
+                hqHistory = hqRepo.listHistory()
+            }
+
+            fun runHqRescan(showMessage: Boolean = false) {
+                if (hqSettings.centralFolderUri.isBlank() || hqScanning) return
+                scope.launch {
+                    hqScanning = true
+                    try {
+                        val res = hqRepo.rescanCentralFolder()
+                        refreshHqStateFromDb()
+                        if (showMessage) {
+                            hqStatusMsg = "Pasta atualizada: ${res.seriesFound} séries · ${res.comicsFound} edições."
+                        }
+                    } catch (_: Exception) {
+                        if (showMessage) {
+                            hqStatusMsg = "Não foi possível ler a Pasta Central. Tente selecioná-la novamente."
+                        }
+                    } finally {
+                        hqScanning = false
+                    }
+                }
+            }
+
+            // Seletor nativo Android SAF para a Pasta Central de HQs
+            val pickCentralFolderLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocumentTree(),
+            ) { uri ->
+                if (uri != null) {
+                    runCatching {
+                        contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    }
+                    val label = hqRepo.resolveFolderDisplayName(uri)
+                    val updated = hqSettings.copy(
+                        centralFolderUri = uri.toString(),
+                        centralFolderLabel = label,
+                    )
+                    hqSettings = updated
+                    hqSettingsStore.save(updated)
+                    hqStatusMsg = null
+                    runHqRescan(showMessage = true)
+                }
+            }
+
+            fun switchSpace(target: AppSpace) {
+                hqSettingsStore.saveAppSpace(target)
+                route = if (target == AppSpace.HQ) AppRoute.HqLibrary else AppRoute.Library
+            }
+
+            // Re-escaneia Pasta Central automaticamente ao voltar para o app (ex.: após baixar HQ no navegador)
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner, route, hqSettings.centralFolderUri) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME && route is AppRoute.HqLibrary) {
+                        runHqRescan(showMessage = false)
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
+            // Trava de rotação em retrato no leitor (Manga Live e HQ Reader)
+            LaunchedEffect(route, settings.lockPortrait, hqSettings.lockPortrait) {
+                requestedOrientation = when {
+                    route is AppRoute.Reader && settings.lockPortrait ->
                         ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    route is AppRoute.HqReader && hqSettings.lockPortrait ->
+                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
+            }
+
+            // Atualiza dados ao voltar para as telas iniciais
+            LaunchedEffect(route) {
+                when (route) {
+                    is AppRoute.Library -> history = localDb.getRecentHistory()
+                    is AppRoute.HqLibrary -> {
+                        refreshHqStateFromDb()
+                        runHqRescan(showMessage = false)
+                    }
+                    else -> Unit
+                }
+            }
+
+            val isHomeRoute = route is AppRoute.Library || route is AppRoute.HqLibrary
+            BackHandler(enabled = !isHomeRoute) {
+                route = when (val current = route) {
+                    is AppRoute.Library -> AppRoute.Library
+                    is AppRoute.MangaDetail -> AppRoute.Library
+                    is AppRoute.Reader -> AppRoute.MangaDetail(current.manga)
+                    is AppRoute.Settings -> current.returnTo
+                    is AppRoute.HqLibrary -> AppRoute.HqLibrary
+                    is AppRoute.HqSeriesDetail -> AppRoute.HqLibrary
+                    is AppRoute.HqReader -> if (current.returnToLibrary) {
+                        AppRoute.HqLibrary
                     } else {
-                        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                        AppRoute.HqSeriesDetail(current.seriesId)
                     }
+                    is AppRoute.HqSettings -> current.returnTo
                 }
+            }
 
-                // Atualiza histórico sempre que volta para a tela inicial.
-                LaunchedEffect(route) {
-                    if (route is AppRoute.Library) {
-                        history = localDb.getRecentHistory()
-                    }
-                }
-
-                BackHandler(enabled = route !is AppRoute.Library) {
-                    route = when (val current = route) {
-                        is AppRoute.Library -> AppRoute.Library
-                        is AppRoute.MangaDetail -> AppRoute.Library
-                        is AppRoute.Reader -> AppRoute.MangaDetail(current.manga)
-                        is AppRoute.Settings -> current.returnTo
-                    }
-                }
-
+            MangaLiveTheme(space = route.space()) {
                 when (val current = route) {
                     is AppRoute.Library -> {
                         LibrarySearchScreen(
@@ -130,6 +279,7 @@ class MainActivity : ComponentActivity() {
                             onOpenSettings = {
                                 route = AppRoute.Settings(returnTo = AppRoute.Library)
                             },
+                            onSwitchSpace = ::switchSpace,
                         )
                     }
 
@@ -202,6 +352,141 @@ class MainActivity : ComponentActivity() {
                             onBack = { route = current.returnTo },
                         )
                     }
+
+                    is AppRoute.HqLibrary -> {
+                        HqLibraryScreen(
+                            settings = hqSettings,
+                            series = hqSeries,
+                            history = hqHistory,
+                            scanning = hqScanning,
+                            statusMessage = hqStatusMsg,
+                            repository = hqRepo,
+                            cacheManager = hqCache,
+                            onSwitchSpace = ::switchSpace,
+                            onPickCentralFolder = { pickCentralFolderLauncher.launch(null) },
+                            onRescan = { runHqRescan(showMessage = true) },
+                            onSelectSeries = { s: HqSeriesSummary ->
+                                route = AppRoute.HqSeriesDetail(s.id)
+                            },
+                            onResumeHistory = { item ->
+                                route = AppRoute.HqReader(
+                                    seriesId = item.seriesId,
+                                    comicId = item.comicId,
+                                    returnToLibrary = true,
+                                )
+                            },
+                            onOpenSettings = {
+                                route = AppRoute.HqSettings(returnTo = AppRoute.HqLibrary)
+                            },
+                        )
+                    }
+
+                    is AppRoute.HqSeriesDetail -> {
+                        var seriesState by remember(current.seriesId) {
+                            mutableStateOf(hqRepo.getSeries(current.seriesId))
+                        }
+                        var issuesState by remember(current.seriesId) {
+                            mutableStateOf(hqRepo.listIssues(current.seriesId))
+                        }
+                        val seriesObj = seriesState
+                        if (seriesObj == null) {
+                            LaunchedEffect(Unit) { route = AppRoute.HqLibrary }
+                        } else {
+                            HqSeriesDetailScreen(
+                                series = seriesObj,
+                                issues = issuesState,
+                                repository = hqRepo,
+                                cacheManager = hqCache,
+                                onBack = {
+                                    refreshHqStateFromDb()
+                                    route = AppRoute.HqLibrary
+                                },
+                                onOpenSettings = {
+                                    route = AppRoute.HqSettings(returnTo = current)
+                                },
+                                onOpenIssue = { issue: HqComicIssue, _ ->
+                                    route = AppRoute.HqReader(
+                                        seriesId = issue.seriesId,
+                                        comicId = issue.id,
+                                        returnToLibrary = false,
+                                    )
+                                },
+                                onToggleCompleted = { issue ->
+                                    val nextDone = !issue.completed
+                                    hqRepo.saveProgress(
+                                        comicId = issue.id,
+                                        seriesId = issue.seriesId,
+                                        lastPageIndex = if (nextDone && issue.pageCount > 0) {
+                                            issue.pageCount - 1
+                                        } else {
+                                            0
+                                        },
+                                        totalPages = issue.pageCount,
+                                        completed = nextDone,
+                                    )
+                                    seriesState = hqRepo.getSeries(current.seriesId)
+                                    issuesState = hqRepo.listIssues(current.seriesId)
+                                    refreshHqStateFromDb()
+                                },
+                            )
+                        }
+                    }
+
+                    is AppRoute.HqReader -> {
+                        val issue = remember(current.comicId) { hqRepo.getComic(current.comicId) }
+                        val allIssues = remember(current.seriesId) { hqRepo.listIssues(current.seriesId) }
+                        if (issue == null) {
+                            LaunchedEffect(Unit) { route = AppRoute.HqLibrary }
+                        } else {
+                            HqReaderScreen(
+                                issue = issue,
+                                allIssues = allIssues,
+                                settings = hqSettings,
+                                repository = hqRepo,
+                                cacheManager = hqCache,
+                                onUpdateSettings = { updated ->
+                                    hqSettings = updated
+                                    hqSettingsStore.save(updated)
+                                },
+                                onSelectIssue = { nextIssue ->
+                                    route = current.copy(comicId = nextIssue.id)
+                                },
+                                onBack = {
+                                    refreshHqStateFromDb()
+                                    route = if (current.returnToLibrary) {
+                                        AppRoute.HqLibrary
+                                    } else {
+                                        AppRoute.HqSeriesDetail(current.seriesId)
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    is AppRoute.HqSettings -> {
+                        HqSettingsScreen(
+                            settings = hqSettings,
+                            initialStats = hqCache.getCacheStats(),
+                            onUpdateSettings = { updated ->
+                                hqSettings = updated
+                                hqSettingsStore.save(updated)
+                            },
+                            onPickCentralFolder = { pickCentralFolderLauncher.launch(null) },
+                            onRescan = { runHqRescan(showMessage = true) },
+                            onClearPagesCache = {
+                                hqCache.clearCache(includeCovers = false)
+                                hqCache.getCacheStats()
+                            },
+                            onClearAllCache = {
+                                hqCache.clearCache(includeCovers = true)
+                                hqCache.getCacheStats()
+                            },
+                            onBack = {
+                                refreshHqStateFromDb()
+                                route = current.returnTo
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -222,5 +507,6 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         if (::localOcr.isInitialized) localOcr.close()
         if (::localDb.isInitialized) localDb.close()
+        if (::hqDb.isInitialized) hqDb.close()
     }
 }

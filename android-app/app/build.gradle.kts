@@ -66,6 +66,10 @@ dependencies {
     // Capas de mangá
     implementation("io.coil-kt:coil-compose:2.7.0")
 
+    // Leitor HQ offline (.cbr RAR4/RAR5 + Pasta Central Android SAF)
+    implementation("io.github.realburst:unrar5j:v3.0.0")
+    implementation("androidx.documentfile:documentfile:1.1.0")
+
     // Google MLKit OCR local (Inglês/Latim + Japonês, bundled offline)
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mlkit:text-recognition-japanese:16.0.1")

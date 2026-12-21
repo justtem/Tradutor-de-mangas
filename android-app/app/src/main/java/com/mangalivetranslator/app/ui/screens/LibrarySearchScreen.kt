@@ -52,13 +52,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.mangalivetranslator.app.R
 import com.mangalivetranslator.app.data.MangaDexClient
 import com.mangalivetranslator.app.model.AppSettings
 import com.mangalivetranslator.app.model.MangaSummary
 import com.mangalivetranslator.app.model.ReadingHistoryItem
+import com.mangalivetranslator.app.ui.components.AppSpaceSwitcherPill
 import com.mangalivetranslator.app.ui.theme.AmoledBlack
+import com.mangalivetranslator.app.ui.theme.AppSpace
 import com.mangalivetranslator.app.ui.theme.CoralAccent
 import com.mangalivetranslator.app.ui.theme.SurfaceBorder
 import com.mangalivetranslator.app.ui.theme.SurfaceCard
@@ -77,6 +82,7 @@ fun LibrarySearchScreen(
     onSelectManga: (MangaSummary) -> Unit,
     onResumeHistory: (ReadingHistoryItem) -> Unit,
     onOpenSettings: () -> Unit,
+    onSwitchSpace: (AppSpace) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
@@ -125,16 +131,31 @@ fun LibrarySearchScreen(
                     titleContentColor = TextPrimary,
                 ),
                 title = {
-                    Column {
-                        Text("Manga Live", fontWeight = FontWeight.Bold, fontSize = 19.sp)
-                        Text(
-                            "MLKit OCR local + Tradução em lote",
-                            fontSize = 11.sp,
-                            color = TextMuted,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_manga_live_mark),
+                            contentDescription = "Manga Live",
+                            modifier = Modifier.size(30.dp),
                         )
+                        Column {
+                            Text("Manga Live", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            Text(
+                                "MLKit OCR local + Tradução em lote",
+                                fontSize = 10.sp,
+                                color = TextMuted,
+                            )
+                        }
                     }
                 },
                 actions = {
+                    AppSpaceSwitcherPill(
+                        currentSpace = AppSpace.MANGA,
+                        onSwitchSpace = onSwitchSpace,
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
                     IconButton(onClick = onOpenSettings) {
                         Icon(
                             imageVector = Icons.Default.Settings,
