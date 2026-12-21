@@ -13,27 +13,38 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -71,14 +82,26 @@ import java.util.Locale
 fun HqSeriesDetailScreen(
     series: HqSeriesSummary,
     issues: List<HqComicIssue>,
+    allSeries: List<HqSeriesSummary>,
     repository: HqLibraryRepository,
     cacheManager: HqArchiveCacheManager,
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenIssue: (HqComicIssue, List<HqComicIssue>) -> Unit,
     onToggleCompleted: (HqComicIssue) -> Unit,
+    onRenameSeries: (String) -> Unit,
+    onMergeSeries: (String) -> Unit,
 ) {
     var ascending by remember { mutableStateOf(true) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var renameInput by remember(series.id, series.title) { mutableStateOf(series.title) }
+    var showMergeDialog by remember { mutableStateOf(false) }
+    val otherSeries = remember(allSeries, series.id) {
+        allSeries.filter { it.id != series.id }
+    }
+    var selectedMergeTargetId by remember(otherSeries) {
+        mutableStateOf(otherSeries.firstOrNull()?.id ?: "")
+    }
     val displayed = remember(issues, ascending) {
         if (ascending) issues else issues.reversed()
     }
@@ -208,6 +231,44 @@ fun HqSeriesDetailScreen(
                                 Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    renameInput = series.title
+                                    showRenameDialog = true
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = null,
+                                    tint = HqTextPrimary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Renomear", color = HqTextPrimary, fontSize = 11.sp)
+                            }
+                            if (otherSeries.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        selectedMergeTargetId = otherSeries.firstOrNull()?.id ?: ""
+                                        showMergeDialog = true
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.SwapHoriz,
+                                        contentDescription = null,
+                                        tint = HqTextPrimary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Juntar", color = HqTextPrimary, fontSize = 11.sp)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -253,6 +314,138 @@ fun HqSeriesDetailScreen(
                 )
             }
         }
+    }
+
+    if (showRenameDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            containerColor = HqSurfaceCard,
+            titleContentColor = HqTextPrimary,
+            textContentColor = HqTextMuted,
+            title = { Text("Renomear série", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Renomeia a pasta (quando gravável) e salva um apelido permanente para que downloads futuros caiam aqui automaticamente.",
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                    OutlinedTextField(
+                        value = renameInput,
+                        onValueChange = { renameInput = it },
+                        singleLine = true,
+                        label = { Text("Novo nome da série") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = HqGreenBright,
+                            unfocusedBorderColor = HqBorderStrong,
+                            focusedTextColor = HqTextPrimary,
+                            unfocusedTextColor = HqTextPrimary,
+                            focusedLabelColor = HqGreenBright,
+                            unfocusedLabelColor = HqTextMuted,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = renameInput.trim()
+                        if (trimmed.isNotEmpty()) {
+                            showRenameDialog = false
+                            onRenameSeries(trimmed)
+                        }
+                    },
+                    enabled = renameInput.trim().isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = HqGreenPrimary,
+                        contentColor = HqTextPrimary,
+                    ),
+                ) {
+                    Text("Salvar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) {
+                    Text("Cancelar", color = HqTextMuted)
+                }
+            },
+        )
+    }
+
+    if (showMergeDialog && otherSeries.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showMergeDialog = false },
+            containerColor = HqSurfaceCard,
+            titleContentColor = HqTextPrimary,
+            textContentColor = HqTextMuted,
+            title = { Text("Juntar série", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Move todas as edições de \"${series.title}\" para a série escolhida abaixo e memoriza o apelido para downloads futuros:",
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        otherSeries.forEach { target ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { selectedMergeTargetId = target.id }
+                                    .padding(vertical = 4.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(
+                                    selected = selectedMergeTargetId == target.id,
+                                    onClick = { selectedMergeTargetId = target.id },
+                                    colors = RadioButtonDefaults.colors(
+                                        selectedColor = HqGreenBright,
+                                        unselectedColor = HqTextMuted,
+                                    ),
+                                )
+                                Text(
+                                    text = "${target.title} (${target.issueCount})",
+                                    color = HqTextPrimary,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (selectedMergeTargetId.isNotBlank()) {
+                            showMergeDialog = false
+                            onMergeSeries(selectedMergeTargetId)
+                        }
+                    },
+                    enabled = selectedMergeTargetId.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = HqGreenPrimary,
+                        contentColor = HqTextPrimary,
+                    ),
+                ) {
+                    Text("Juntar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMergeDialog = false }) {
+                    Text("Cancelar", color = HqTextMuted)
+                }
+            },
+        )
     }
 }
 

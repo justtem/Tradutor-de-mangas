@@ -107,7 +107,7 @@ fun HqSettingsScreen(
             item {
                 HqPanel(title = "Pasta Central de HQs") {
                     Text(
-                        text = "Qualquer arquivo .cbr, .cbz ou .pdf salvo nesta pasta (avulso ou em subpastas por série) entra automaticamente na sua estante. Seus arquivos originais nunca são alterados.",
+                        text = "Qualquer arquivo .cbr, .cbz ou .pdf salvo nesta pasta entra automaticamente na sua estante. Com a auto-organização ativa, HQs soltas na raiz são agrupadas em pastas por série (com limpeza de .cbr.cbr e detecção de abreviações; se a pasta for somente leitura, o agrupamento funciona de modo virtual).",
                         color = HqTextMuted,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
@@ -123,7 +123,15 @@ fun HqSettingsScreen(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(6.dp))
+                    HqToggleRow(
+                        label = "Auto-organizar Pasta Central",
+                        checked = settings.autoOrganizeCentral,
+                        onCheckedChange = {
+                            onUpdateSettings(settings.copy(autoOrganizeCentral = it))
+                        },
+                    )
+                    Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = onPickCentralFolder,

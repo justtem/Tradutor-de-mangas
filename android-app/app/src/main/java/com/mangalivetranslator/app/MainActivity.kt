@@ -157,16 +157,22 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Seletor nativo Android SAF para a Pasta Central de HQs
+            // Seletor nativo Android SAF para a Pasta Central de HQs (tenta R/W para auto-organização física)
             val pickCentralFolderLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocumentTree(),
             ) { uri ->
                 if (uri != null) {
+                    val rwFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     runCatching {
-                        contentResolver.takePersistableUriPermission(
-                            uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                        )
+                        contentResolver.takePersistableUriPermission(uri, rwFlags)
+                    }.onFailure {
+                        runCatching {
+                            contentResolver.takePersistableUriPermission(
+                                uri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                            )
+                        }
                     }
                     val label = hqRepo.resolveFolderDisplayName(uri)
                     val updated = hqSettings.copy(
@@ -395,6 +401,7 @@ class MainActivity : ComponentActivity() {
                             HqSeriesDetailScreen(
                                 series = seriesObj,
                                 issues = issuesState,
+                                allSeries = hqSeries,
                                 repository = hqRepo,
                                 cacheManager = hqCache,
                                 onBack = {
@@ -427,6 +434,28 @@ class MainActivity : ComponentActivity() {
                                     seriesState = hqRepo.getSeries(current.seriesId)
                                     issuesState = hqRepo.listIssues(current.seriesId)
                                     refreshHqStateFromDb()
+                                },
+                                onRenameSeries = { newTitle ->
+                                    scope.launch {
+                                        hqRepo.renameSeries(seriesObj.id, newTitle)
+                                            .onSuccess { newSeriesId ->
+                                                refreshHqStateFromDb()
+                                                seriesState = hqRepo.getSeries(newSeriesId)
+                                                issuesState = hqRepo.listIssues(newSeriesId)
+                                                if (newSeriesId != current.seriesId) {
+                                                    route = AppRoute.HqSeriesDetail(newSeriesId)
+                                                }
+                                            }
+                                    }
+                                },
+                                onMergeSeries = { targetSeriesId ->
+                                    scope.launch {
+                                        hqRepo.mergeSeries(seriesObj.id, targetSeriesId)
+                                            .onSuccess { (resolvedTargetId, _) ->
+                                                refreshHqStateFromDb()
+                                                route = AppRoute.HqSeriesDetail(resolvedTargetId)
+                                            }
+                                    }
                                 },
                             )
                         }

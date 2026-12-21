@@ -18,6 +18,12 @@ data class ExistingComicMeta(
     val pageCount: Int,
 )
 
+data class HqRawProgress(
+    val lastPageIndex: Int,
+    val totalPages: Int,
+    val completed: Boolean,
+)
+
 /**
  * Banco SQLite isolado (hq_reader.db) com queries 100% parametrizadas.
  * Não altera nem interfere no banco manga_live.db do tradutor de mangás.
@@ -73,12 +79,87 @@ class HqLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             """.trimIndent(),
         )
 
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS hq_series_aliases (
+                alias_key TEXT PRIMARY KEY,
+                target_name TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+
         db.execSQL("CREATE INDEX idx_hq_comics_series ON hq_comics(series_id)")
         db.execSQL("CREATE INDEX idx_hq_progress_updated ON hq_progress(updated_at_ms DESC)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // v1 inicial
+        if (oldVersion < 2) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS hq_series_aliases (
+                    alias_key TEXT PRIMARY KEY,
+                    target_name TEXT NOT NULL,
+                    updated_at_ms INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+        }
+    }
+
+    fun getSeriesAliases(): Map<String, String> {
+        val map = LinkedHashMap<String, String>()
+        readableDatabase.query(
+            "hq_series_aliases",
+            arrayOf("alias_key", "target_name"),
+            null,
+            null,
+            null,
+            null,
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                map[c.getString(0)] = c.getString(1)
+            }
+        }
+        return map
+    }
+
+    fun saveSeriesAlias(aliasKey: String, targetName: String) {
+        val trimmedKey = aliasKey.trim()
+        val trimmedTarget = targetName.trim()
+        if (trimmedKey.isEmpty() || trimmedTarget.isEmpty()) return
+        val values = ContentValues().apply {
+            put("alias_key", trimmedKey)
+            put("target_name", trimmedTarget)
+            put("updated_at_ms", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict(
+            "hq_series_aliases",
+            null,
+            values,
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    fun getRawProgress(comicId: String): HqRawProgress? {
+        readableDatabase.query(
+            "hq_progress",
+            arrayOf("last_page_index", "total_pages", "completed"),
+            "comic_id = ?",
+            arrayOf(comicId),
+            null,
+            null,
+            null,
+            "1",
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return HqRawProgress(
+                lastPageIndex = c.getInt(0),
+                totalPages = c.getInt(1),
+                completed = c.getInt(2) == 1,
+            )
+        }
     }
 
     fun upsertSeries(
@@ -417,7 +498,7 @@ class HqLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
 
     companion object {
         private const val DB_NAME = "hq_reader.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
 
         fun deterministicId(prefix: String, key: String): String {
             val digest = MessageDigest.getInstance("SHA-256")

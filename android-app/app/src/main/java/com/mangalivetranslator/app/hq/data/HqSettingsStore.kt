@@ -20,6 +20,7 @@ class HqSettingsStore(context: Context) {
     fun load(): HqReaderSettings = HqReaderSettings(
         centralFolderUri = prefs.getString("central_folder_uri", "") ?: "",
         centralFolderLabel = prefs.getString("central_folder_label", "") ?: "",
+        autoOrganizeCentral = prefs.getBoolean("auto_organize_central", true),
         readingMode = HqReadingMode.fromId(prefs.getString("reading_mode", HqReadingMode.VERTICAL.id)),
         fitMode = HqFitMode.fromId(prefs.getString("fit_mode", HqFitMode.WIDTH.id)),
         direction = HqReadingDirection.fromId(prefs.getString("direction", HqReadingDirection.LTR.id)),
@@ -33,6 +34,7 @@ class HqSettingsStore(context: Context) {
         prefs.edit()
             .putString("central_folder_uri", settings.centralFolderUri)
             .putString("central_folder_label", settings.centralFolderLabel)
+            .putBoolean("auto_organize_central", settings.autoOrganizeCentral)
             .putString("reading_mode", settings.readingMode.id)
             .putString("fit_mode", settings.fitMode.id)
             .putString("direction", settings.direction.id)

@@ -92,6 +92,7 @@ data class HqReadingHistoryItem(
 data class HqReaderSettings(
     val centralFolderUri: String = "",
     val centralFolderLabel: String = "",
+    val autoOrganizeCentral: Boolean = true,
     val readingMode: HqReadingMode = HqReadingMode.VERTICAL,
     val fitMode: HqFitMode = HqFitMode.WIDTH,
     val direction: HqReadingDirection = HqReadingDirection.LTR,
