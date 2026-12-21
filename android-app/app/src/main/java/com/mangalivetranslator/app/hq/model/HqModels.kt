@@ -48,16 +48,57 @@ enum class HqReadingDirection(val id: String, val shortLabel: String) {
     }
 }
 
+enum class HqMetadataMatchStatus(val id: String) {
+    MATCHED("matched"),
+    PENDING("pending"),
+    NOT_FOUND("not_found"),
+    ;
+
+    companion object {
+        fun fromId(raw: String?): HqMetadataMatchStatus =
+            entries.firstOrNull { it.id == raw } ?: MATCHED
+    }
+}
+
+data class HqSeriesMetadata(
+    val provider: String,
+    val matchStatus: HqMetadataMatchStatus,
+    val externalSeriesId: Int?,
+    val canonicalTitle: String,
+    val volume: Int?,
+    val yearBegan: Int?,
+    val publisher: String?,
+    val description: String?,
+    val coverCachePath: String?,
+    val logoCachePath: String?,
+    val locked: Boolean,
+    val updatedAtMs: Long,
+)
+
+data class HqMetronCandidate(
+    val externalSeriesId: Int,
+    val name: String,
+    val volume: Int?,
+    val yearBegan: Int?,
+    val publisher: String?,
+    val issueCount: Int?,
+    val description: String?,
+    val previewCoverUrl: String?,
+    val confidenceScore: Int,
+)
+
 data class HqSeriesSummary(
     val id: String,
     val title: String,
     val folderUri: String,
+    val detectedYear: Int? = null,
     val coverComicId: String?,
     val coverFormat: HqComicFormat?,
     val issueCount: Int,
     val completedCount: Int,
     val inProgressCount: Int,
     val updatedAtMs: Long,
+    val metadata: HqSeriesMetadata? = null,
 )
 
 data class HqComicIssue(
@@ -87,6 +128,8 @@ data class HqReadingHistoryItem(
     val totalPages: Int,
     val completed: Boolean,
     val updatedAtMs: Long,
+    val publisher: String? = null,
+    val yearBegan: Int? = null,
 )
 
 data class HqReaderSettings(

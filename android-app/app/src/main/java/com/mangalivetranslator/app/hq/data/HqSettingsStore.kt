@@ -5,10 +5,20 @@ import com.mangalivetranslator.app.hq.model.HqFitMode
 import com.mangalivetranslator.app.hq.model.HqReaderSettings
 import com.mangalivetranslator.app.hq.model.HqReadingDirection
 import com.mangalivetranslator.app.hq.model.HqReadingMode
+import com.mangalivetranslator.app.security.SecureKeyStore
 import com.mangalivetranslator.app.ui.theme.AppSpace
 
 class HqSettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val secureKeys = SecureKeyStore(context.applicationContext)
+
+    fun loadMetronApiKey(): String = secureKeys.readSecret(KEY_METRON_API_KEY)
+
+    fun saveMetronApiKey(apiKey: String) {
+        secureKeys.saveSecret(KEY_METRON_API_KEY, apiKey)
+    }
+
+    fun hasMetronApiKey(): Boolean = loadMetronApiKey().isNotBlank()
 
     fun loadAppSpace(): AppSpace =
         AppSpace.fromId(prefs.getString("last_app_space", AppSpace.MANGA.id))
@@ -47,5 +57,6 @@ class HqSettingsStore(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "hq_reader_prefs"
+        private const val KEY_METRON_API_KEY = "hq_metron_api_key"
     }
 }

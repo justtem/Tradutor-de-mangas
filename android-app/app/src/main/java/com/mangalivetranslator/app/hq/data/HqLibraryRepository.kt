@@ -214,10 +214,19 @@ class HqLibraryRepository(
                 )
             }
 
+            val years = bucket.comics.mapNotNull { c ->
+                HqNaturalSort.extractComicYear(c.fileName)?.let { c.issueNumber to it }
+            }
+            val firstIssueYear = years.firstOrNull { it.first == 1.0 }?.second
+            val folderYear = HqNaturalSort.extractComicYear(bucket.title)
+            val minIssueYear = years.minOfOrNull { it.second }
+            val detectedYear = folderYear ?: firstIssueYear ?: minIssueYear
+
             db.upsertSeries(
                 id = bucket.seriesId,
                 folderUri = bucket.folderUri,
                 title = bucket.title,
+                detectedYear = detectedYear,
                 coverComicId = bucket.comics.firstOrNull()?.id,
                 updatedAtMs = System.currentTimeMillis(),
             )

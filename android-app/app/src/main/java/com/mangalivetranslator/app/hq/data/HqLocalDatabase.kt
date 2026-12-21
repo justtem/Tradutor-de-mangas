@@ -7,7 +7,9 @@ import android.database.sqlite.SQLiteOpenHelper
 import com.mangalivetranslator.app.hq.archive.HqNaturalSort
 import com.mangalivetranslator.app.hq.model.HqComicFormat
 import com.mangalivetranslator.app.hq.model.HqComicIssue
+import com.mangalivetranslator.app.hq.model.HqMetadataMatchStatus
 import com.mangalivetranslator.app.hq.model.HqReadingHistoryItem
+import com.mangalivetranslator.app.hq.model.HqSeriesMetadata
 import com.mangalivetranslator.app.hq.model.HqSeriesSummary
 import java.security.MessageDigest
 
@@ -43,7 +45,28 @@ class HqLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                 id TEXT PRIMARY KEY,
                 folder_uri TEXT NOT NULL UNIQUE,
                 title TEXT NOT NULL,
+                detected_year INTEGER,
                 cover_comic_id TEXT,
+                updated_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS hq_series_metadata (
+                series_id TEXT PRIMARY KEY REFERENCES hq_series(id) ON DELETE CASCADE,
+                provider TEXT NOT NULL,
+                match_status TEXT NOT NULL DEFAULT 'matched',
+                external_series_id INTEGER,
+                canonical_title TEXT NOT NULL,
+                volume INTEGER,
+                year_began INTEGER,
+                publisher TEXT,
+                description TEXT,
+                cover_cache_path TEXT,
+                logo_cache_path TEXT,
+                locked INTEGER NOT NULL DEFAULT 0,
                 updated_at_ms INTEGER NOT NULL
             )
             """.trimIndent(),
@@ -100,6 +123,28 @@ class HqLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                 CREATE TABLE IF NOT EXISTS hq_series_aliases (
                     alias_key TEXT PRIMARY KEY,
                     target_name TEXT NOT NULL,
+                    updated_at_ms INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+        }
+        if (oldVersion < 3) {
+            runCatching { db.execSQL("ALTER TABLE hq_series ADD COLUMN detected_year INTEGER") }
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS hq_series_metadata (
+                    series_id TEXT PRIMARY KEY REFERENCES hq_series(id) ON DELETE CASCADE,
+                    provider TEXT NOT NULL,
+                    match_status TEXT NOT NULL DEFAULT 'matched',
+                    external_series_id INTEGER,
+                    canonical_title TEXT NOT NULL,
+                    volume INTEGER,
+                    year_began INTEGER,
+                    publisher TEXT,
+                    description TEXT,
+                    cover_cache_path TEXT,
+                    logo_cache_path TEXT,
+                    locked INTEGER NOT NULL DEFAULT 0,
                     updated_at_ms INTEGER NOT NULL
                 )
                 """.trimIndent(),
@@ -166,6 +211,7 @@ class HqLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         id: String,
         folderUri: String,
         title: String,
+        detectedYear: Int? = null,
         coverComicId: String?,
         updatedAtMs: Long,
     ) {
@@ -174,6 +220,7 @@ class HqLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             put("id", id)
             put("folder_uri", folderUri)
             put("title", title)
+            if (detectedYear != null) put("detected_year", detectedYear) else putNull("detected_year")
             put("cover_comic_id", coverComicId)
             put("updated_at_ms", updatedAtMs)
         }
@@ -181,6 +228,90 @@ class HqLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         if (updated == 0) {
             db.insertWithOnConflict("hq_series", null, values, SQLiteDatabase.CONFLICT_REPLACE)
         }
+    }
+
+    fun upsertSeriesMetadata(seriesId: String, meta: HqSeriesMetadata) {
+        val values = ContentValues().apply {
+            put("series_id", seriesId)
+            put("provider", meta.provider)
+            put("match_status", meta.matchStatus.id)
+            if (meta.externalSeriesId != null) put("external_series_id", meta.externalSeriesId) else putNull("external_series_id")
+            put("canonical_title", meta.canonicalTitle)
+            if (meta.volume != null) put("volume", meta.volume) else putNull("volume")
+            if (meta.yearBegan != null) put("year_began", meta.yearBegan) else putNull("year_began")
+            if (meta.publisher != null) put("publisher", meta.publisher) else putNull("publisher")
+            if (meta.description != null) put("description", meta.description) else putNull("description")
+            if (meta.coverCachePath != null) put("cover_cache_path", meta.coverCachePath) else putNull("cover_cache_path")
+            if (meta.logoCachePath != null) put("logo_cache_path", meta.logoCachePath) else putNull("logo_cache_path")
+            put("locked", if (meta.locked) 1 else 0)
+            put("updated_at_ms", meta.updatedAtMs)
+        }
+        writableDatabase.insertWithOnConflict(
+            "hq_series_metadata",
+            null,
+            values,
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    fun getSeriesMetadata(seriesId: String): HqSeriesMetadata? {
+        readableDatabase.query(
+            "hq_series_metadata",
+            arrayOf(
+                "provider",
+                "match_status",
+                "external_series_id",
+                "canonical_title",
+                "volume",
+                "year_began",
+                "publisher",
+                "description",
+                "cover_cache_path",
+                "logo_cache_path",
+                "locked",
+                "updated_at_ms",
+            ),
+            "series_id = ?",
+            arrayOf(seriesId),
+            null,
+            null,
+            null,
+            "1",
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return HqSeriesMetadata(
+                provider = c.getString(0),
+                matchStatus = HqMetadataMatchStatus.fromId(c.getString(1)),
+                externalSeriesId = if (c.isNull(2)) null else c.getInt(2),
+                canonicalTitle = c.getString(3),
+                volume = if (c.isNull(4)) null else c.getInt(4),
+                yearBegan = if (c.isNull(5)) null else c.getInt(5),
+                publisher = if (c.isNull(6)) null else c.getString(6),
+                description = if (c.isNull(7)) null else c.getString(7),
+                coverCachePath = if (c.isNull(8)) null else c.getString(8),
+                logoCachePath = if (c.isNull(9)) null else c.getString(9),
+                locked = c.getInt(10) == 1,
+                updatedAtMs = c.getLong(11),
+            )
+        }
+    }
+
+    fun findSeriesIdsByExternalId(externalSeriesId: Int): List<String> {
+        val ids = mutableListOf<String>()
+        readableDatabase.query(
+            "hq_series_metadata",
+            arrayOf("series_id"),
+            "external_series_id = ? AND match_status = ?",
+            arrayOf(externalSeriesId.toString(), HqMetadataMatchStatus.MATCHED.id),
+            null,
+            null,
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                ids.add(c.getString(0))
+            }
+        }
+        return ids
     }
 
     fun upsertComic(
@@ -279,34 +410,68 @@ class HqLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                 s.id,
                 s.title,
                 s.folder_uri,
+                s.detected_year,
                 s.cover_comic_id,
                 cover.format AS cover_format,
                 COUNT(c.id) AS issue_count,
                 SUM(CASE WHEN COALESCE(p.completed, 0) = 1 THEN 1 ELSE 0 END) AS completed_count,
                 SUM(CASE WHEN COALESCE(p.completed, 0) = 0 AND COALESCE(p.last_page_index, 0) > 0 THEN 1 ELSE 0 END) AS in_progress_count,
-                s.updated_at_ms
+                s.updated_at_ms,
+                m.provider,
+                m.match_status,
+                m.external_series_id,
+                m.canonical_title,
+                m.volume,
+                m.year_began,
+                m.publisher,
+                m.description,
+                m.cover_cache_path,
+                m.logo_cache_path,
+                m.locked,
+                m.updated_at_ms
             FROM hq_series s
             LEFT JOIN hq_comics c ON c.series_id = s.id
             LEFT JOIN hq_progress p ON p.comic_id = c.id
             LEFT JOIN hq_comics cover ON cover.id = s.cover_comic_id
+            LEFT JOIN hq_series_metadata m ON m.series_id = s.id
             GROUP BY s.id
-            ORDER BY s.title COLLATE NOCASE ASC
+            ORDER BY COALESCE(m.canonical_title, s.title) COLLATE NOCASE ASC
         """.trimIndent()
 
         readableDatabase.rawQuery(sql, null).use { c ->
             while (c.moveToNext()) {
-                val coverFmt = if (c.isNull(4)) null else HqComicFormat.fromId(c.getString(4))
+                val coverFmt = if (c.isNull(5)) null else HqComicFormat.fromId(c.getString(5))
+                val meta = if (!c.isNull(10) && !c.isNull(13)) {
+                    HqSeriesMetadata(
+                        provider = c.getString(10),
+                        matchStatus = HqMetadataMatchStatus.fromId(c.getString(11)),
+                        externalSeriesId = if (c.isNull(12)) null else c.getInt(12),
+                        canonicalTitle = c.getString(13),
+                        volume = if (c.isNull(14)) null else c.getInt(14),
+                        yearBegan = if (c.isNull(15)) null else c.getInt(15),
+                        publisher = if (c.isNull(16)) null else c.getString(16),
+                        description = if (c.isNull(17)) null else c.getString(17),
+                        coverCachePath = if (c.isNull(18)) null else c.getString(18),
+                        logoCachePath = if (c.isNull(19)) null else c.getString(19),
+                        locked = !c.isNull(20) && c.getInt(20) == 1,
+                        updatedAtMs = if (c.isNull(21)) c.getLong(9) else c.getLong(21),
+                    )
+                } else {
+                    null
+                }
                 list.add(
                     HqSeriesSummary(
                         id = c.getString(0),
                         title = c.getString(1),
                         folderUri = c.getString(2),
-                        coverComicId = if (c.isNull(3)) null else c.getString(3),
+                        detectedYear = if (c.isNull(3)) null else c.getInt(3),
+                        coverComicId = if (c.isNull(4)) null else c.getString(4),
                         coverFormat = coverFmt,
-                        issueCount = c.getInt(5),
-                        completedCount = if (c.isNull(6)) 0 else c.getInt(6),
-                        inProgressCount = if (c.isNull(7)) 0 else c.getInt(7),
-                        updatedAtMs = c.getLong(8),
+                        issueCount = c.getInt(6),
+                        completedCount = if (c.isNull(7)) 0 else c.getInt(7),
+                        inProgressCount = if (c.isNull(8)) 0 else c.getInt(8),
+                        updatedAtMs = c.getLong(9),
+                        metadata = meta,
                     ),
                 )
             }
@@ -454,16 +619,19 @@ class HqLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             SELECT
                 p.comic_id,
                 p.series_id,
-                s.title,
+                COALESCE(m.canonical_title, s.title),
                 c.display_title,
                 c.format,
                 p.last_page_index,
                 CASE WHEN p.total_pages > 0 THEN p.total_pages ELSE c.page_count END,
                 p.completed,
-                p.updated_at_ms
+                p.updated_at_ms,
+                m.publisher,
+                COALESCE(m.year_began, s.detected_year)
             FROM hq_progress p
             JOIN hq_comics c ON c.id = p.comic_id
             JOIN hq_series s ON s.id = p.series_id
+            LEFT JOIN hq_series_metadata m ON m.series_id = s.id
             ORDER BY p.updated_at_ms DESC
             LIMIT ?
         """.trimIndent()
@@ -481,6 +649,8 @@ class HqLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                         totalPages = c.getInt(6),
                         completed = c.getInt(7) == 1,
                         updatedAtMs = c.getLong(8),
+                        publisher = if (c.isNull(9)) null else c.getString(9),
+                        yearBegan = if (c.isNull(10)) null else c.getInt(10),
                     ),
                 )
             }
@@ -498,7 +668,7 @@ class HqLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
 
     companion object {
         private const val DB_NAME = "hq_reader.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
 
         fun deterministicId(prefix: String, key: String): String {
             val digest = MessageDigest.getInstance("SHA-256")

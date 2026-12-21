@@ -10,6 +10,12 @@ object HqNaturalSort {
         """(?:#|(?:^|[\s._-])(?:no|num|issue|ed|edicao|edição|cap|ch|chapter|vol)\.?\s*)0*(\d{1,4}(?:\.\d+)?)\b""",
         RegexOption.IGNORE_CASE,
     )
+    private val PART_OF_TOTAL_RE = Regex(
+        """(?:^|[\s._-])0*(\d{1,3})[\s._-]+(?:de|of)[\s._-]+0*(\d{1,3})(?=$|[\s._-]|[(\[]|\.)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val BRACKET_YEAR_RE = Regex("""[(\[]\s*((?:19|20)\d{2})\s*[)\]]""")
+    private val PLAIN_YEAR_RE = Regex("""(?:^|[\s._-])((?:19|20)\d{2})(?=$|[\s._-])""")
     private val PAREN_TAG_RE = Regex("""\([^)]*\)""")
     private val BRACKET_TAG_RE = Regex("""\[[^\]]*]""")
     private val STANDALONE_NUM_RE = Regex("""(?:^|[\s._-])0*(\d{1,4}(?:\.\d+)?)(?=$|[\s._-])""")
@@ -76,6 +82,17 @@ object HqNaturalSort {
     fun extractIssueNumber(fileName: String): Double? {
         val base = cleanIssueDisplayTitle(fileName)
 
+        // 0) Ordem de leitura em saga/minissérie ("01 de 15", ".11.de.15") -> usa última ocorrência
+        val partMatches = PART_OF_TOTAL_RE.findAll(base).toList()
+        if (partMatches.isNotEmpty()) {
+            val last = partMatches.last()
+            val partNum = last.groupValues.getOrNull(1)?.toIntOrNull()
+            val totalNum = last.groupValues.getOrNull(2)?.toIntOrNull()
+            if (partNum != null && totalNum != null && totalNum >= 2) {
+                return partNum.toDouble()
+            }
+        }
+
         val explicit = EXPLICIT_ISSUE_RE.find(base)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
         if (explicit != null && explicit.isFinite()) {
             return explicit
@@ -87,6 +104,21 @@ object HqNaturalSort {
             if (value.isFinite() && !isLikelyYear(value)) {
                 return value
             }
+        }
+        return null
+    }
+
+    fun extractComicYear(fileName: String): Int? {
+        val base = cleanIssueDisplayTitle(fileName)
+        val maxYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) + 2
+
+        for (match in BRACKET_YEAR_RE.findAll(base)) {
+            val y = match.groupValues.getOrNull(1)?.toIntOrNull() ?: continue
+            if (y in 1930..maxYear) return y
+        }
+        for (match in PLAIN_YEAR_RE.findAll(base)) {
+            val y = match.groupValues.getOrNull(1)?.toIntOrNull() ?: continue
+            if (y in 1930..maxYear) return y
         }
         return null
     }

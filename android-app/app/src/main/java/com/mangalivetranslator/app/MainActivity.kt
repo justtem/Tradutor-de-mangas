@@ -25,6 +25,7 @@ import com.mangalivetranslator.app.hq.archive.HqArchiveCacheManager
 import com.mangalivetranslator.app.hq.data.HqLibraryRepository
 import com.mangalivetranslator.app.hq.data.HqLocalDatabase
 import com.mangalivetranslator.app.hq.data.HqSettingsStore
+import com.mangalivetranslator.app.hq.metadata.HqMetadataService
 import com.mangalivetranslator.app.hq.model.HqComicIssue
 import com.mangalivetranslator.app.hq.model.HqSeriesSummary
 import com.mangalivetranslator.app.hq.ui.screens.HqLibraryScreen
@@ -95,6 +96,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var hqSettingsStore: HqSettingsStore
     private lateinit var hqRepo: HqLibraryRepository
     private lateinit var hqCache: HqArchiveCacheManager
+    private lateinit var hqMetadataService: HqMetadataService
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -113,6 +115,7 @@ class MainActivity : ComponentActivity() {
         hqSettingsStore = HqSettingsStore(applicationContext)
         hqRepo = HqLibraryRepository(applicationContext, hqDb, hqSettingsStore)
         hqCache = HqArchiveCacheManager(applicationContext, hqDb)
+        hqMetadataService = HqMetadataService(applicationContext, hqDb, hqRepo, hqSettingsStore)
 
         val initialSpace = hqSettingsStore.loadAppSpace()
 
@@ -130,11 +133,30 @@ class MainActivity : ComponentActivity() {
             var hqSeries by remember { mutableStateOf(hqRepo.listSeries()) }
             var hqHistory by remember { mutableStateOf(hqRepo.listHistory()) }
             var hqScanning by remember { mutableStateOf(false) }
+            var hqAutoSyncingMetron by remember { mutableStateOf(false) }
             var hqStatusMsg by remember { mutableStateOf<String?>(null) }
 
             fun refreshHqStateFromDb() {
                 hqSeries = hqRepo.listSeries()
                 hqHistory = hqRepo.listHistory()
+            }
+
+            fun runHqMetronAutoSync(forceRetryPending: Boolean = false) {
+                if (hqAutoSyncingMetron || !hqMetadataService.hasApiKey()) return
+                scope.launch {
+                    hqAutoSyncingMetron = true
+                    try {
+                        hqMetadataService.syncAllUnsynced(
+                            forceRetryPending = forceRetryPending,
+                            onSeriesUpdated = {
+                                scope.launch { refreshHqStateFromDb() }
+                            },
+                        )
+                        refreshHqStateFromDb()
+                    } finally {
+                        hqAutoSyncingMetron = false
+                    }
+                }
             }
 
             fun runHqRescan(showMessage: Boolean = false) {
@@ -147,6 +169,7 @@ class MainActivity : ComponentActivity() {
                         if (showMessage) {
                             hqStatusMsg = "Pasta atualizada: ${res.seriesFound} séries · ${res.comicsFound} edições."
                         }
+                        runHqMetronAutoSync(forceRetryPending = false)
                     } catch (_: Exception) {
                         if (showMessage) {
                             hqStatusMsg = "Não foi possível ler a Pasta Central. Tente selecioná-la novamente."
@@ -365,12 +388,12 @@ class MainActivity : ComponentActivity() {
                             series = hqSeries,
                             history = hqHistory,
                             scanning = hqScanning,
+                            autoSyncingMetron = hqAutoSyncingMetron,
                             statusMessage = hqStatusMsg,
                             repository = hqRepo,
                             cacheManager = hqCache,
                             onSwitchSpace = ::switchSpace,
                             onPickCentralFolder = { pickCentralFolderLauncher.launch(null) },
-                            onRescan = { runHqRescan(showMessage = true) },
                             onSelectSeries = { s: HqSeriesSummary ->
                                 route = AppRoute.HqSeriesDetail(s.id)
                             },
@@ -401,7 +424,6 @@ class MainActivity : ComponentActivity() {
                             HqSeriesDetailScreen(
                                 series = seriesObj,
                                 issues = issuesState,
-                                allSeries = hqSeries,
                                 repository = hqRepo,
                                 cacheManager = hqCache,
                                 onBack = {
@@ -434,28 +456,6 @@ class MainActivity : ComponentActivity() {
                                     seriesState = hqRepo.getSeries(current.seriesId)
                                     issuesState = hqRepo.listIssues(current.seriesId)
                                     refreshHqStateFromDb()
-                                },
-                                onRenameSeries = { newTitle ->
-                                    scope.launch {
-                                        hqRepo.renameSeries(seriesObj.id, newTitle)
-                                            .onSuccess { newSeriesId ->
-                                                refreshHqStateFromDb()
-                                                seriesState = hqRepo.getSeries(newSeriesId)
-                                                issuesState = hqRepo.listIssues(newSeriesId)
-                                                if (newSeriesId != current.seriesId) {
-                                                    route = AppRoute.HqSeriesDetail(newSeriesId)
-                                                }
-                                            }
-                                    }
-                                },
-                                onMergeSeries = { targetSeriesId ->
-                                    scope.launch {
-                                        hqRepo.mergeSeries(seriesObj.id, targetSeriesId)
-                                            .onSuccess { (resolvedTargetId, _) ->
-                                                refreshHqStateFromDb()
-                                                route = AppRoute.HqSeriesDetail(resolvedTargetId)
-                                            }
-                                    }
                                 },
                             )
                         }
@@ -495,13 +495,24 @@ class MainActivity : ComponentActivity() {
                     is AppRoute.HqSettings -> {
                         HqSettingsScreen(
                             settings = hqSettings,
+                            seriesList = hqSeries,
                             initialStats = hqCache.getCacheStats(),
+                            initialMetronApiKey = remember { hqSettingsStore.loadMetronApiKey() },
+                            metadataService = hqMetadataService,
                             onUpdateSettings = { updated ->
                                 hqSettings = updated
                                 hqSettingsStore.save(updated)
                             },
+                            onSaveMetronApiKey = { key ->
+                                hqSettingsStore.saveMetronApiKey(key)
+                                if (key.isNotBlank()) {
+                                    runHqMetronAutoSync(forceRetryPending = false)
+                                }
+                            },
                             onPickCentralFolder = { pickCentralFolderLauncher.launch(null) },
                             onRescan = { runHqRescan(showMessage = true) },
+                            onReprocessMetron = { runHqMetronAutoSync(forceRetryPending = true) },
+                            onRefreshSeries = { refreshHqStateFromDb() },
                             onClearPagesCache = {
                                 hqCache.clearCache(includeCovers = false)
                                 hqCache.getCacheStats()

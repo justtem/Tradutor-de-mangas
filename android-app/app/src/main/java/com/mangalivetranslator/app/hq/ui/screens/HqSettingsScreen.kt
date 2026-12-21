@@ -44,11 +44,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import com.mangalivetranslator.app.hq.metadata.HqMetadataService
 import com.mangalivetranslator.app.hq.model.HqCacheStats
 import com.mangalivetranslator.app.hq.model.HqFitMode
+import com.mangalivetranslator.app.hq.model.HqMetadataMatchStatus
 import com.mangalivetranslator.app.hq.model.HqReaderSettings
 import com.mangalivetranslator.app.hq.model.HqReadingDirection
 import com.mangalivetranslator.app.hq.model.HqReadingMode
+import com.mangalivetranslator.app.hq.model.HqSeriesSummary
+import com.mangalivetranslator.app.hq.ui.components.HqMetronMatchDialog
+import kotlinx.coroutines.launch
 import com.mangalivetranslator.app.ui.theme.AmoledBlack
 import com.mangalivetranslator.app.ui.theme.ErrorRed
 import com.mangalivetranslator.app.ui.theme.HqGreenAccent
@@ -65,15 +78,26 @@ import java.util.Locale
 @Composable
 fun HqSettingsScreen(
     settings: HqReaderSettings,
+    seriesList: List<HqSeriesSummary>,
     initialStats: HqCacheStats,
+    initialMetronApiKey: String,
+    metadataService: HqMetadataService,
     onUpdateSettings: (HqReaderSettings) -> Unit,
+    onSaveMetronApiKey: (String) -> Unit,
     onPickCentralFolder: () -> Unit,
     onRescan: () -> Unit,
+    onReprocessMetron: () -> Unit,
+    onRefreshSeries: () -> Unit,
     onClearPagesCache: () -> HqCacheStats,
     onClearAllCache: () -> HqCacheStats,
     onBack: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     var stats by remember(initialStats) { mutableStateOf(initialStats) }
+    var apiKeyInput by remember(initialMetronApiKey) { mutableStateOf(initialMetronApiKey) }
+    var metronMsg by remember { mutableStateOf<String?>(null) }
+    var testingMetron by remember { mutableStateOf(false) }
+    var editingSeries by remember { mutableStateOf<HqSeriesSummary?>(null) }
 
     Scaffold(
         containerColor = AmoledBlack,
@@ -249,6 +273,181 @@ fun HqSettingsScreen(
                 }
             }
 
+            // Metron API & Logos (armazenado criptografado no AndroidKeyStore)
+            item {
+                HqPanel(title = "Metron API & Logos Automáticos") {
+                    Text(
+                        text = "Cole sua chave API (Bearer Token) da conta em metron.cloud. Ela fica criptografada no AndroidKeyStore (AES-256-GCM) do seu celular. Ao entrar HQs novas na Pasta Central, capas, nomes oficiais e logos são buscados e salvos offline automaticamente.",
+                        color = HqTextMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = apiKeyInput,
+                        onValueChange = { apiKeyInput = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("METRON_API_KEY") },
+                        placeholder = { Text("Cole seu API Token do metron.cloud", fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = HqGreenAccent,
+                            unfocusedBorderColor = HqSurfaceBorder,
+                            focusedTextColor = HqTextPrimary,
+                            unfocusedTextColor = HqTextPrimary,
+                            focusedLabelColor = HqGreenBright,
+                            unfocusedLabelColor = HqTextMuted,
+                        ),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                onSaveMetronApiKey(apiKeyInput.trim())
+                                metronMsg = if (apiKeyInput.trim().isNotEmpty()) {
+                                    "Chave salva com criptografia no aparelho."
+                                } else {
+                                    "Chave removida."
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = HqGreenPrimary,
+                                contentColor = HqTextPrimary,
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("Salvar chave", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    testingMetron = true
+                                    metronMsg = null
+                                    onSaveMetronApiKey(apiKeyInput.trim())
+                                    metadataService.testConnection()
+                                        .onSuccess {
+                                            metronMsg = "Conexão com o Metron confirmada!"
+                                        }
+                                        .onFailure {
+                                            metronMsg = it.message ?: "Erro ao conectar ao Metron."
+                                        }
+                                    testingMetron = false
+                                }
+                            },
+                            enabled = !testingMetron,
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            if (testingMetron) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    color = HqGreenBright,
+                                    strokeWidth = 2.dp,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text("Testar conexão", color = HqTextPrimary, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onSaveMetronApiKey(apiKeyInput.trim())
+                                onReprocessMetron()
+                                metronMsg = "Fila do Metron iniciada em segundo plano."
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("Reprocessar agora", color = HqTextPrimary, fontSize = 12.sp)
+                        }
+                    }
+
+                    if (!metronMsg.isNullOrBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = metronMsg!!,
+                            color = HqGreenBright,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+
+                    if (seriesList.isNotEmpty()) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "Ajuste fino de séries (opcional)",
+                            color = HqTextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        val sortedSeries = remember(seriesList) {
+                            seriesList.sortedWith(
+                                compareBy<HqSeriesSummary> {
+                                    if (it.metadata?.matchStatus == HqMetadataMatchStatus.PENDING) 0 else 1
+                                }.thenBy { it.title.lowercase(Locale.ROOT) },
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            sortedSeries.forEach { s ->
+                                val statusText = when (s.metadata?.matchStatus) {
+                                    HqMetadataMatchStatus.MATCHED ->
+                                        listOfNotNull(s.metadata.publisher, s.metadata.yearBegan?.toString())
+                                            .joinToString(" · ")
+                                            .ifEmpty { "Identificada" }
+                                    HqMetadataMatchStatus.PENDING -> "Pendente de confirmação"
+                                    HqMetadataMatchStatus.NOT_FOUND -> "Não encontrada no Metron"
+                                    null -> "Aguardando fila automática"
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(HqSurfaceDark)
+                                        .border(1.dp, HqSurfaceBorder, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = s.metadata?.canonicalTitle ?: s.title,
+                                            color = HqTextPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "$statusText · Pasta: ${s.title}",
+                                            color = HqTextMuted,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { editingSeries = s },
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    ) {
+                                        Text("Ajustar", color = HqTextPrimary, fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Capas e metadados cortesia do Metron Project (CC BY-SA 4.0).",
+                        color = HqTextMuted,
+                        fontSize = 10.sp,
+                    )
+                }
+            }
+
             // Cache local
             item {
                 HqPanel(title = "Cache Local (HQ Reader)") {
@@ -278,6 +477,19 @@ fun HqSettingsScreen(
                 }
             }
         }
+    }
+
+    val seriesToEdit = editingSeries
+    if (seriesToEdit != null) {
+        HqMetronMatchDialog(
+            series = seriesToEdit,
+            metadataService = metadataService,
+            onDismiss = { editingSeries = null },
+            onUpdated = {
+                editingSeries = null
+                onRefreshSeries()
+            },
+        )
     }
 }
 

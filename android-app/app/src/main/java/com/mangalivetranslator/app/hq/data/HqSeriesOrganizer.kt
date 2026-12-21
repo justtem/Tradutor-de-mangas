@@ -21,6 +21,14 @@ object HqSeriesOrganizer {
     private val TRAILING_DOT_SPACE_RE = Regex("""[. ]+$""")
     private val DUP_EXT_RE = Regex("""\.(cbr|cbz|pdf)(\.\1)+$""", RegexOption.IGNORE_CASE)
     private val PAREN_OR_BRACKET_RE = Regex("""\([^)]*\)|\[[^\]]*]""")
+    private val PART_OF_TOTAL_END_RE = Regex(
+        """[\s._-]+(?:(?:parte|part|pt|ed|edicao|edição)\.?\s*)?0*\d{1,3}[\s._-]+(?:de|of)[\s._-]+0*\d{1,3}[\s._\-–—:|]*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val PART_OF_TOTAL_ANY_RE = Regex(
+        """(?:^|[\s._-])(?:(?:parte|part|pt|ed|edicao|edição)\.?\s*)?0*\d{1,3}[\s._-]+(?:de|of)[\s._-]+0*\d{1,3}(?=$|[\s._-])""",
+        RegexOption.IGNORE_CASE,
+    )
     private val EXPLICIT_ISSUE_TAIL_RE = Regex(
         """\s*(?:#|(?:^|[\s._-])(?:no|num|issue|ed|edicao|edição|cap|ch|chapter|vol|livro|book|parte|part)\.?\s*)0*\d{1,4}(?:\.\d+)?(?:\b.*)?$""",
         RegexOption.IGNORE_CASE,
@@ -56,9 +64,64 @@ object HqSeriesOrganizer {
         return out
     }
 
+    private fun replaceSeparatorDots(text: String): String {
+        if (!text.contains(' ') && text.count { it == '.' } >= 2) {
+            return text.replace(Regex("""\.+"""), " ")
+        }
+        return text
+    }
+
+    /**
+     * Detecta sagas crossover numeradas no formato "NN de MM" ou "NN of MM":
+     * - "Shadow of the Bat 53 - Legado do Demônio 01 de 15.cbr" -> "Legado do Demônio"
+     * - "Bane.do.Demônio.00.de.04.Legado.do.Demônio.11.de.15.cbr" -> "Legado do Demônio"
+     */
+    fun extractCrossoverArcTitle(fileName: String): String? {
+        val base = PAREN_OR_BRACKET_RE.replace(HqNaturalSort.cleanIssueDisplayTitle(fileName), " ").trim()
+        if (!PART_OF_TOTAL_END_RE.containsMatchIn(base)) return null
+
+        val beforeFinalCount = PART_OF_TOTAL_END_RE.replace(base, "").trim()
+        if (beforeFinalCount.isEmpty()) return null
+
+        val innerMatches = PART_OF_TOTAL_ANY_RE.findAll(beforeFinalCount).toList()
+        if (innerMatches.isNotEmpty()) {
+            val lastInner = innerMatches.last()
+            val afterInner = beforeFinalCount
+                .substring(lastInner.range.last + 1)
+                .trimStart { it.isWhitespace() || it in "._-–—:|" }
+                .trim()
+            if (afterInner.length >= 3) {
+                return sanitizeFolderName(
+                    TRAILING_PUNCT_RE.replace(replaceSeparatorDots(afterInner), "").trim(),
+                )
+            }
+        }
+
+        val dashSplit = beforeFinalCount.split(Regex("""\s+[-–—]\s+"""))
+        if (dashSplit.size >= 2) {
+            val leftSide = dashSplit.dropLast(1).joinToString(" - ")
+            val rightSide = dashSplit.last().trim()
+            if (leftSide.any { it.isDigit() } && rightSide.length >= 3) {
+                return sanitizeFolderName(
+                    TRAILING_PUNCT_RE.replace(replaceSeparatorDots(rightSide), "").trim(),
+                )
+            }
+        }
+
+        return sanitizeFolderName(
+            TRAILING_PUNCT_RE.replace(replaceSeparatorDots(beforeFinalCount), "").trim(),
+        )
+    }
+
     fun extractSeriesTitleFromFileName(fileName: String): String {
+        val crossoverArc = extractCrossoverArcTitle(fileName)
+        if (crossoverArc != null) {
+            return crossoverArc
+        }
+
         var base = HqNaturalSort.cleanIssueDisplayTitle(fileName)
         base = PAREN_OR_BRACKET_RE.replace(base, " ")
+        base = PART_OF_TOTAL_END_RE.replace(base, "")
         base = EXPLICIT_ISSUE_TAIL_RE.replace(base, "")
 
         var prev = ""
@@ -67,7 +130,10 @@ object HqSeriesOrganizer {
             base = TRAILING_NUMBER_RE.replace(base, "")
         }
 
-        base = MULTI_SPACE_RE.replace(TRAILING_PUNCT_RE.replace(base, ""), " ").trim()
+        base = MULTI_SPACE_RE.replace(
+            TRAILING_PUNCT_RE.replace(replaceSeparatorDots(base), ""),
+            " ",
+        ).trim()
         if (base.isEmpty()) {
             base = HqNaturalSort.cleanIssueDisplayTitle(fileName)
         }
